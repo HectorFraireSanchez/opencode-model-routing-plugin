@@ -1,0 +1,69 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "plugins": [
+    {
+      "package": "./adaptive-routing",
+      "options": {
+        "stateDirectory": "C:\\Users\\YOUR_NAME\\.local\\state\\opencode",
+        "chatGPTCredential": "cred_REPLACE_WITH_OPENAI_OAUTH_CONNECTION_ID",
+        "googleFreeCredential": "cred_REPLACE_WITH_GOOGLE_KEY_CONNECTION_ID"
+      }
+    }
+  ],
+  "agents": {
+    "compaction": {
+      "model": "opencode/deepseek-v4.1-flash-free#low"
+    },
+    "summary": {
+      "model": "opencode/deepseek-v4.1-flash-free#low"
+    },
+    "title": {
+      "model": "opencode/deepseek-v4.1-flash-free#low"
+    },
+    "explore": {
+      "model": "opencode/deepseek-v4.1-flash-free#low"
+    }
+  },
+  "warming": false,
+  "experimental": {
+    "subagent_depth": 1
+  },
+  "policies": [
+    {
+      "action": "provider.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "provider.use",
+      "resource": "opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "provider.use",
+      "resource": "openai",
+      "effect": "allow"
+    },
+    {
+      "action": "provider.use",
+      "resource": "google",
+      "effect": "allow"
+    },
+    {
+      "action": "integration.use",
+      "resource": "opencode#*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "generate_image:*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "generate_video:*",
+      "effect": "deny"
+    }
+  ]
+}
