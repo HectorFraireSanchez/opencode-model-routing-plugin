@@ -3,7 +3,9 @@
 [![Tests](https://github.com/HectorFraireSanchez/opencode-model-routing-plugin/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/HectorFraireSanchez/opencode-model-routing-plugin/actions/workflows/test.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Adaptive model routing for **OpenCode 2.6.4**. Routine work stays free. Ordinary engineering starts on a medium-effort OpenCode Go model when available. The router steps up for harder work and switches providers when a quota or outage makes a route unavailable. It is one local plugin with no runtime dependencies or extra classification requests.
+Adaptive model routing for **OpenCode 2.6.4**. It picks the cheapest model that should handle the task, then steps up only when the task or the evidence needs more. Routine work stays free. Ordinary engineering starts on a medium-effort OpenCode Go model when available. If a quota or outage makes a route unavailable, the router switches providers. It is one local plugin with no runtime dependencies or extra classification requests.
+
+You need OpenCode 2.6.4 and its free models. [OpenCode Go](https://opencode.ai/docs/console/go) and a ChatGPT sign-in are optional.
 
 ## Install
 
@@ -41,11 +43,11 @@ The config folder should contain `opencode.json` and `adaptive-routing/index.js`
 
 Open `opencode.json` (or `opencode.jsonc` if that is what you use) **in the OpenCode config folder**. From [`examples/opencode.json`](examples/opencode.json):
 
-- **Existing config:** add the `./adaptive-routing` entry to `plugins`. Add the free `title`, `summary`, and `compaction` model settings under `agents`, keeping the rest of your agent configuration. Use `"warming": false` to avoid warming requests.
+- **Existing config:** add the `./adaptive-routing` entry to `plugins`. Add the free `summary` and `compaction` model settings under `agents`, keeping the rest of your agent configuration. Use `"warming": false` to avoid warming requests.
 - **New config:** copy the example to `opencode.json` in the config folder.
 - **Both:** set `stateDirectory` to the full path to the writable directory created in step 1. Use double backslashes in a Windows JSON path, or forward slashes such as `C:/Users/your-name/.local/state/opencode`. On macOS/Linux use an absolute path; `~` is not expanded here.
 
-`"package": "./adaptive-routing"` means “load the folder next to this config file.” The old wildcard provider-deny policy is unnecessary and can hide providers. If upgrading, remove the old **plugin-specific** policies and Google options; keep any unrelated policies you rely on.
+`"package": "./adaptive-routing"` means “load the folder next to this config file.” The old wildcard provider-deny policy is unnecessary and can hide providers. If upgrading, remove the old **plugin-specific** policies and Google options; keep any unrelated policies you rely on. Keep `chatGPTCredential` out of any config you commit.
 
 ### 3. Connect providers and add the workflow instructions
 
@@ -79,6 +81,15 @@ For usage limits and temporary failures, the router tries up to three model chan
 
 The router uses the request, the current agent, attachments, explicitly selected skills, and recognized skill IDs loaded during the task. For example, loading `debugging-and-error-recovery` can move work to debugging, and `code-review-and-quality` can move it to independent review. Unknown skills still work: the agent can use `routing_checkpoint` to describe any phase change, including when one skill spans several phases. A skill load cannot override a manual selection or pin. The plugin never installs or replaces your skills.
 
+`routing_checkpoint` is the agent's way to tell the router what happened:
+
+| Outcome | Use it when |
+| --- | --- |
+| `passed` | Final verification passed. The next task returns to the cheapest route. |
+| `failed` | A check failed. The agent gets one targeted retry at the same tier, then the router may escalate. |
+| `blocked` / `review-unresolved` | The work cannot continue or review found unresolved issues. The router escalates within a bounded budget. |
+| `reassess` | The work changed phase. Supply a `phase`, a `reason`, and a short `justification`. |
+
 Desktop **Settings → Model Roles** sets *fixed defaults* for subagents and title generation. Leave **General** and **Explore** on their inherited/default settings to let the router adapt their models to the task. An explicit subagent role model is honored when eligible. The example config uses free models for summaries and compaction; titles are fixed by the plugin without spending inference quota.
 
 ## Commands
@@ -92,19 +103,36 @@ Desktop **Settings → Model Roles** sets *fixed defaults* for subagents and tit
 | `/routing manual` | Keep the session's selected eligible model and variant. |
 | `/routing pin` | Keep the current model for this session, even if selecting it produced no model-switch event. |
 
-Selecting another eligible model or effort explicitly is treated as a session override. Use `/routing auto` if you want routing to resume. This version starts on `auto` independently of the old `balanced`/`free-only` profile storage.
+Selecting another eligible model or effort explicitly overrides routing for that session. Use `/routing auto` to resume. The `auto`, `free`, and `manual` profiles are global; `pin` applies to the current session.
 
 ## Model visibility, privacy, and troubleshooting
 
 - **Settings keeps the full catalog.** The plugin does not delete or hide models or providers, or change Desktop's picker switches. An unused model is off for routing and dispatch even if it is still listed in Settings. To hide it from the Desktop picker while keeping its Settings row, turn off its switch under **Settings → Models**. These switches are a Desktop display preference; `/routing models` shows routing eligibility.
 - **Project-level privacy approval was removed.** An eligible provider can receive the working transcript, including attachments and prior tool output. Check your project's data-handling requirements and [provider terms](https://opencode.ai/docs/console/go#privacy) before routing sensitive work. To use a separate direct API configuration without this plugin, disable it in that project's config with `"plugins": ["-adaptive-model-routing"]`.
 - **A prompt returns a generic server error:** check `/routing status` and the `blocked` entries in the audit log. Choose an eligible model, or run `/routing auto` if an old selection is pinned.
+- **Auxiliary requests are blocked:** summaries and compaction must run on a free model. Set `agents.summary` and `agents.compaction` to a free model as in the example. Titles never call a model while this plugin is active.
 - **A provider never gets used:** check `/models`, the active connection, `/routing models`, and any existing policies or native agent model overrides. Go's workspace limits and model-specific restrictions still apply.
 - **Update:** repeat step 1 and `/reload`. **Remove:** remove the plugin entry from `opencode.json`, remove the copied `adaptive-routing` folder, and `/reload`.
+
+## Limitations
+
+- Routing is heuristic. A prompt can land in a lower or higher tier than a person would choose; `/routing pin` and manual selection are the override.
+- A model switch sends the working transcript to the next provider. Check your project's data-handling requirements.
+- The endpoint guard covers this plugin's model requests. It is not a sandbox for other plugins, direct shell or network calls, or other applications.
+- Model IDs, variants, and prices come from the live OpenCode catalog. Recheck them after catalog updates.
 
 ## Development
 
 `adaptive-routing/policy.mjs` holds the task classifier, route tables, and guard rules. `adaptive-routing/index.js` uses [OpenCode's native hooks](https://opencode.ai/docs/build/plugins/server) for session switching, retry, skill loads, and metadata-only audit logging. The audit records model, decision category, and reported usage; it does not include prompts, secrets, or free-form checkpoint justifications.
+
+```text
+adaptive-routing/
+  index.js             OpenCode hooks and session state
+  policy.mjs           Task classifier, route tables, guards
+  policy.test.mjs      Policy unit tests
+  checkpoint.test.mjs  Checkpoint, escalation, and fallback tests
+examples/              Config and AGENTS.md snippets
+```
 
 Run `npm test` from `adaptive-routing/` with Node.js 22 or newer. [GitHub Actions](.github/workflows/test.yml) runs the same suite on Node.js 22 and 24.
 
