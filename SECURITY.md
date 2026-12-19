@@ -13,10 +13,13 @@ configuration in a public issue.
 The plugin is a local OpenCode plugin. It runs inside the OpenCode server with
 the permissions of your user account. It:
 
-- permits only its allowlisted providers and models and the exact approved
-  HTTPS endpoint paths;
-- requires ChatGPT requests to use the pinned OAuth connection and bearer token,
-  and Gemini requests to use the pinned API key;
+- leaves the provider and model catalog intact and checks the curated list at
+  session routing and dispatch;
+- checks exact HTTPS and supported WebSocket endpoint paths. Direct OpenAI
+  requests require the pinned ChatGPT OAuth connection and bearer token.
+  OpenCode and OpenCode Go use OpenCode's native connection and transport;
+- does not gate routing by project privacy or scan session content. A model
+  switch can disclose the working transcript to another eligible provider;
 - keeps prompts, credential values, and free-form checkpoint justifications out
   of `routing.jsonl` (the audit log records metadata such as model, task,
   session ID, status, tokens, and reported cost);

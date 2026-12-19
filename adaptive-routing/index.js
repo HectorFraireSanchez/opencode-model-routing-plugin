@@ -1,21 +1,22 @@
 import { appendFileSync, statSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { availabilityChain, base, candidates, classify, contextFits, escalationChain, family, isContinuation, modelKey,
-  modelRef, models, permitted, permittedEndpoint, privacyAllowed, retryAfter, verifiedChatGPTMethod } from "./policy.mjs";
+import { base, candidates, classify, contextFits, escalationChain, family, isContinuation, modelKey,
+  modelRef, models, permitted, permittedEndpoint, retryAfter, skillPhase, verifiedChatGPTMethod } from "./policy.mjs";
 
-const profiles = new Set(["balanced", "free-only", "manual"]);
+const profiles = new Set(["auto", "free", "manual"]);
+const profileKey = "routing-profile-v2";
 const unbox = (value) => value?.data ?? value;
 const unavailable = (error) =>
   [401, 402, 403, 404, 408, 429, 500, 502, 503, 504].includes(error.status) ||
   /^provider\.(rate-limit|quota|overloaded|unavailable|timeout|transport|model-not-found)$/.test(error.type);
 const billingClass = (ref) => ref.startsWith("openai/") ? "chatgpt-subscription" :
-  ref.startsWith("google/") ? "google-free-project" : "opencode-free";
-const cooldowns = new Map();
-const providerWide = (provider, status) => [401, 402, 403, 502, 503, 504].includes(status) ||
-  (status === 429 && provider !== "opencode");
-const phases = ["routine", "focused", "engineering", "explore", "subagent", "complex", "critical", "visual", "multimodal", "review"];
+  ref.startsWith("opencode-go/") ? "opencode-go" : "opencode-free";
+const providerWide = (provider, status, type) => [401, 402, 502, 504].includes(status) ||
+  (provider !== "opencode" && (status === 429 || type === "provider.quota"));
+const phases = ["routine", "focused", "explore", "plan", "engineering", "debug", "verify", "subagent", "complex", "critical",
+  "visual", "multimodal", "review"];
 const reassessmentReasons = ["phase-change", "new-complexity", "architecture", "security", "data-integrity", "different-family", "modality", "verification"];
-const implementation = new Set(["routine", "focused", "engineering", "subagent", "complex", "critical", "multimodal", "visual"]);
+const implementation = new Set(["routine", "focused", "engineering", "debug", "subagent", "complex", "critical", "multimodal", "visual"]);
 
 export default {
   id: "adaptive-model-routing",
@@ -23,30 +24,19 @@ export default {
     const active = new Map();
     const workingSteps = new Map();
     const executed = new Map();
+    const cooldowns = new Map();
     const logFile = join(ctx.options.stateDirectory, "routing.jsonl");
     const readProfile = async () => {
-      const saved = await ctx.storage.get("global-profile");
-      return profiles.has(saved) ? saved : saved === undefined || saved === null ? "balanced" : "free-only";
+      const saved = await ctx.storage.get(profileKey);
+      return profiles.has(saved) ? saved : "auto";
     };
     const session = async (id) => unbox(await ctx.session.get({ sessionID: id }));
     const stateFor = (id) => `session/${id}`;
     const save = (id, state) => ctx.storage.set(stateFor(id), state);
-    const stored = async (id) => (await ctx.storage.get(stateFor(id))) ?? {};
-    const projectOf = (info) => {
-      const project = ctx.location.project;
-      return JSON.stringify([info.projectID, project.id === "global" ? info.location.directory : project.canonical ?? info.location.directory]);
-    };
-    const privacyKey = (project) => `privacy/${project}`;
-    const privacy = async (project) => (await ctx.storage.get(privacyKey(project))) ?? {};
-    const scopeKey = (id) => `scope/${id}`;
-    const scopeOf = (id) => ctx.storage.get(scopeKey(id));
+    const stored = async (id) => ({ unsuitable: [], ...await ctx.storage.get(stateFor(id)) });
     const history = async (id) => unbox(await ctx.session.context({ sessionID: id }));
     const selection = (messages) => messages.findLast((message) => message.type === "model-switched")?.id ?? null;
     const selectionChanged = (latest, known) => latest !== null && latest !== known;
-    const googleVerified = () => {
-      const remaining = Date.parse(ctx.options.googleFreeVerifiedUntil) - Date.now();
-      return remaining > 0 && remaining <= 31 * 86_400_000;
-    };
     const log = (sessionID, event, fields) => {
       try {
         if (statSync(logFile, { throwIfNoEntry: false })?.size > 1_000_000) renameSync(logFile, `${logFile}.1`);
@@ -56,49 +46,11 @@ export default {
       }
     };
 
-    async function auth() {
-      const [zen, openai, google] = await Promise.all(
-        ["opencode", "openai", "google"].map((id) => ctx.integration.connection.active(id)),
-      );
-      return {
-        zenConnected: !!zen,
-        openaiOAuth: openai?.method === "oauth" && openai.id === ctx.options.chatGPTCredential,
-        googleKey: googleVerified() && google?.method === "key" && google.id === ctx.options.googleFreeCredential &&
-          typeof ctx.options.googleFreeCredential === "string",
-      };
-    }
-
-    const initialAuth = await auth();
-    // Registry filtering also covers non-chat selectors and disabled provider defaults.
-    await ctx.model.transform((editor) => {
-      for (const model of editor.list()) {
-        // Keep the approved Google models in inventory to make the billing gate visible; request hooks enforce it.
-        if (!permitted(model, { ...initialAuth, googleKey: true })) editor.remove(model.providerID, model.id);
-      }
-      const preferred = modelRef(models.deepHigh);
-      editor.default.set(preferred.providerID, preferred.id);
-    });
-
-    async function policy(id, info) {
-      info ??= await session(id);
-      const project = projectOf(info);
-      const [profile, account, pref, scope, parent] = await Promise.all([
-        readProfile(), auth(), privacy(project), scopeOf(id), info.parentID ? scopeOf(info.parentID) : undefined,
-      ]);
-      const publicWork = privacyAllowed(pref, scope, project) &&
-        (!info.parentID || privacyAllowed(pref, parent, project));
-      return { ...account, profile, publicWork, freeOnly: profile === "free-only" };
-    }
-
-    async function initializeScope(id, info, messages) {
-      if (await scopeOf(id)) return;
-      const project = projectOf(info);
-      const pref = await privacy(project);
-      const fresh = !info.fork && info.time.created > (pref.approvedAt ?? Infinity) &&
-        !messages.some(({ type, metadata }) =>
-          !["model-switched", "agent-switched", "instructions"].includes(type) &&
-          !(type === "synthetic" && metadata?.routingStatus === true));
-      await ctx.storage.set(scopeKey(id), { project, approval: fresh ? pref.approvedAt : null });
+    async function policy() {
+      const [profile, openai] = await Promise.all([readProfile(), ctx.integration.connection.active("openai")]);
+      const openaiOAuth = openai?.type === "credential" && openai.method === "oauth" &&
+        openai.id === ctx.options.chatGPTCredential;
+      return { profile, openaiOAuth, freeOnly: profile === "free" };
     }
 
     async function implementers(id, info) {
@@ -145,15 +97,20 @@ export default {
     await ctx.session.hook("prompt", async (event) => {
       const id = event.sessionID;
       const [info, previous, messages] = await Promise.all([session(id), stored(id), history(id)]);
-      const parent = info.parentID && await stored(info.parentID);
-      await initializeScope(id, info, messages);
-      const settings = await policy(id, info);
+      const settings = await policy();
       const current = modelOf(info);
-      const inherited = info.parentID && current === parent?.applied;
+      const parent = info.parentID && await session(info.parentID);
+      const role = info.parentID && unbox(await ctx.agent.get({ agentID: info.agent }))?.model;
+      const roleModel = role && modelKey(role) === current;
+      const inherited = parent && current === modelOf(parent) && !roleModel;
       const selectionID = selection(messages);
       const previousRouterVersion = !Object.hasOwn(previous, "selectionID") && current === previous.applied;
+      const defaultModel = !previous.applied && !inherited && !roleModel && unbox(await ctx.model.default());
+      const variant = modelRef(current).variant;
       const changed = (selectionChanged(selectionID, previous.selectionID) && !previousRouterVersion) ||
-        (current !== base(models.deepHigh) && current !== previous.applied);
+        (previous.applied ? current !== previous.applied :
+          roleModel || (variant && variant !== "default") ||
+          base(current) !== (defaultModel ? base(modelKey(defaultModel)) : base(models.deepHigh)));
       const pinned = !inherited && (changed || (previousRouterVersion ? previous.manual && !previous.auto : previous.pinned));
       const manual = settings.profile === "manual" || !!pinned;
       const media = new Set(followup(previous, event.prompt.text) ? previous.media ?? [] : []);
@@ -163,9 +120,10 @@ export default {
         if (format === "application/pdf" || /\.pdf$/i.test(file.uri ?? "")) media.add("pdf");
         for (const type of ["audio", "video"]) if (format.startsWith(`${type}/`)) media.add(type);
       }
-      const text = [event.prompt.text, ...(event.prompt.skills ?? []).map((skill) => skill.id ?? skill.name)].join("\n").trim();
+      const text = event.prompt.text ?? "";
+      const skills = (event.prompt.skills ?? []).map((skill) => skill.id ?? skill.name);
       const continuing = followup(previous, event.prompt.text);
-      const task = classify({ text, agent: info.agent, previous: continuing ? previous.task : undefined, media: media.size > 0 });
+      const task = classify({ text, skills, agent: info.agent, previous: continuing ? previous.task : undefined, media: media.size > 0 });
       const state = {
         task, pinned: !!pinned, selectionID, applied: current, media: [...media],
         estimate: bound(messages) + Buffer.byteLength(text),
@@ -173,42 +131,46 @@ export default {
         failures: continuing ? previous.failures ?? 0 : 0,
         fallbacks: continuing ? previous.fallbacks ?? [] : [],
         escalations: continuing ? previous.escalations ?? [] : [],
+        unsuitable: continuing ? previous.unsuitable ?? [] : [],
         phases: continuing ? previous.phases ?? [] : [],
         completed: false,
       };
       if (!manual) {
         const route = task === "review" ? { ...settings, implementer: await implementers(id, info) } : settings;
-        const initial = continuing && previous.applied ? [previous.applied] : candidates(task, route);
-        const alternatives = continuing && state.escalations.length ? escalationChain(task, route, previous.applied) :
-          availabilityChain(task, route, current);
+        const initial = continuing && previous.applied && (previous.profile === settings.profile || !settings.freeOnly)
+          ? [previous.applied] : [];
+        const alternatives = continuing && state.escalations.length
+          ? [...escalationChain(task, route, previous.applied), ...candidates(task, route)]
+          : candidates(task, route);
         const target = await pick([...new Set([...initial, ...alternatives])], route,
-          optionsFor(state, { excluded: state.fallbacks }));
+          optionsFor(state, { excluded: [...state.fallbacks, ...state.unsuitable] }));
         if (!target) {
           log(id, "blocked", { task, reason: "no-permitted-model-for-task" });
           throw new Error(`Routing: no suitable permitted model for ${task}. Check /routing status.`);
         }
-        if (continuing && target !== previous.applied && state.escalations.length) state.escalations.push(target);
         await apply(id, state, target, continuing ? "resume-task" : "task-boundary", current);
       } else {
         const selectedModel = (unbox(await ctx.model.list())).find((model) => base(modelKey(model)) === base(current));
         if (!selectedModel || !permitted(selectedModel, settings)) {
-          log(id, "blocked", { task, model: current, reason: "manual-selection-conflicts-with-cost-or-privacy-policy" });
-          throw new Error("Routing: manual model conflicts with the active cost or privacy policy. Select a permitted model or use /routing auto.");
+          log(id, "blocked", { task, model: current, reason: "manual-model-not-eligible" });
+          throw new Error("Routing: selected model is off for this profile or connection. Select an eligible model or use /routing auto.");
         }
         log(id, "route", { task, model: current, reason: "manual-selection" });
       }
+      state.profile = settings.profile;
       active.set(id, state);
       await save(id, state);
     });
 
     // Guard both resolved requests and transport. Never inspect or log credential values or prompts.
     await ctx.session.hook("model.request", async (event) => {
-      const settings = await policy(event.sessionID);
+      const settings = await policy();
       const model = unbox(await ctx.model.list()).find((entry) =>
         entry.id === event.model.id && entry.providerID === event.model.providerID);
-      if (!model || !permitted(model, settings)) throw new Error("Routing: blocked unapproved model or credential.");
-      if (event.kind !== "primary" && billingClass(modelKey(event.model)) === "chatgpt-subscription") {
-        throw new Error("Routing: auxiliary inference cannot use ChatGPT subscription quota.");
+      if (!model || !permitted(model, { ...settings, freeOnly: settings.freeOnly || event.kind !== "primary" })) {
+        log(event.sessionID, "blocked", { model: modelKey(event.model), reason: event.kind === "primary" ?
+          "unapproved-model-or-connection" : "auxiliary-requires-free-model" });
+        throw new Error("Routing: request requires an eligible model and connection; auxiliary inference requires a free model.");
       }
     });
 
@@ -227,15 +189,26 @@ export default {
       state.media = [...media];
       state.estimate = Math.max(state.estimate, bytes + 4096);
     });
-    await ctx.tool.hook("execute.before", ({ sessionID }) => {
+    await ctx.tool.hook("execute.before", ({ sessionID, tool }) => {
       const step = workingSteps.get(sessionID);
       if (step) step.toolStarted = true;
       const state = active.get(sessionID);
-      if (state && implementation.has(state.task)) {
+      if (state && implementation.has(state.task) && !["skill", "routing_checkpoint"].includes(tool)) {
         const models = executed.get(sessionID) ?? new Set();
         models.add(base(state.applied));
         executed.set(sessionID, models);
       }
+    });
+    await ctx.tool.hook("execute.after", async ({ sessionID, tool, status, input }) => {
+      if (tool !== "skill" || status !== "completed" || typeof input?.id !== "string") return;
+      const state = active.get(sessionID);
+      const phase = skillPhase(input.id);
+      if (!state || !phase || phase === state.task) return;
+      // Skills may raise the tier or move to independent review; don't let
+      // loading a planning/debugging helper lower the tier of harder work.
+      if (["complex", "critical", "review", "visual", "multimodal"].includes(state.task) &&
+          !["critical", "review"].includes(phase)) return;
+      await verify(sessionID, { outcome: "reassess", phase, reason: "phase-change", justification: "Engineering skill loaded." });
     });
 
     async function transportGuard(model, address, method, headers) {
@@ -249,25 +222,19 @@ export default {
           chatGPTMethod = verifiedChatGPTMethod(connection, ctx.options.chatGPTCredential, credential, headers);
         }
       }
-      if (!permittedEndpoint(model.providerID, address, method, chatGPTMethod)) {
-        throw new Error("Routing: blocked an unapproved inference endpoint.");
-      }
-      if (model.providerID === "google") {
-        const connection = await ctx.integration.connection.active("google");
-        const credential = googleVerified() && connection?.type === "credential" &&
-          connection.id === ctx.options.googleFreeCredential && await ctx.integration.connection.resolve(connection);
-        if (credential?.type !== "key" || headers.get("x-goog-api-key") !== credential.key || headers.has("authorization")) {
-          throw new Error("Routing: Gemini must use the pinned, recently verified free-project key.");
-        }
-      }
+      return permittedEndpoint(model.providerID, address, method, chatGPTMethod);
     }
-    await ctx.session.hook("http.request", ({ model, request }) =>
-      transportGuard(model, request.url, request.method, request.headers));
-    await ctx.session.hook("experimental.ws.handshake", ({ model, url, headers }) =>
-      transportGuard(model, url, "WS", new Headers(headers)), { providerID: "openai" });
-    await ctx.session.hook("title", (event) => {
-      event.result = "Coding session";
-    });
+    async function checkTransport(sessionID, model, address, method, headers) {
+      if (await transportGuard(model, address, method, headers)) return;
+      log(sessionID, "blocked", { model: modelKey(model), reason: "unapproved-inference-endpoint" });
+      throw new Error("Routing: blocked an unapproved inference endpoint.");
+    }
+    await ctx.session.hook("http.request", ({ sessionID, model, request }) =>
+      checkTransport(sessionID, model, request.url, request.method, request.headers));
+    await ctx.session.hook("experimental.ws.handshake", ({ sessionID, model, url, headers }) =>
+      checkTransport(sessionID, model, url, "WS", new Headers(headers)));
+    // Serving a fixed title costs nothing, even if no free title model can currently resolve.
+    await ctx.session.hook("title", (event) => { event.result = "Coding session"; });
 
     await ctx.session.hook("http.response", (event) => {
       if (event.response.ok) return;
@@ -282,24 +249,29 @@ export default {
       if (!unavailable(event.error)) return;
       const id = event.sessionID;
       const failed = base(modelKey(event.model));
-      const key = providerWide(event.model.providerID, event.error.status) ? event.model.providerID : failed;
+      const key = providerWide(event.model.providerID, event.error.status, event.error.type) ? event.model.providerID : failed;
       if ((cooldowns.get(key) ?? 0) < Date.now()) cooldowns.set(key, Date.now() + 60_000);
       log(id, "provider-failure", { model: modelKey(event.model), status: event.error.status, attempt: event.attempt });
       const state = active.get(id);
-      const settings = await policy(id);
+      const settings = await policy();
       if (!state || state.pinned || settings.profile === "manual") {
         if (event.attempt > 2) event.decision = { retry: false };
         return;
       }
-      if (workingSteps.get(id)?.toolStarted || state.fallbacks.length >= 2 || base(state.applied) !== failed) {
+      if (workingSteps.get(id)?.toolStarted || state.fallbacks.length >= 3 || base(state.applied) !== failed) {
         event.decision = { retry: false };
         return;
       }
       const info = await session(id);
       const route = state.task === "review" ? { ...settings, implementer: await implementers(id, info) } : settings;
-      const chain = state.escalations.length ? escalationChain(state.task, route, state.applied) :
-        availabilityChain(state.task, route, state.applied);
-      const target = await pick(chain, route, optionsFor(state, { excluded: [failed, ...state.fallbacks, ...state.escalations] }));
+      const chain = [...(state.escalations.length ? escalationChain(state.task, route, state.applied) : []),
+        ...candidates(state.task, route)];
+      const excluded = [failed, ...state.fallbacks, ...state.escalations, ...state.unsuitable];
+      // A rate-limited model may share a quota with its neighbors; try an
+      // eligible independent provider first, then other models in its pool.
+      const otherProviders = chain.filter((ref) => modelRef(ref).providerID !== event.model.providerID);
+      const ordered = event.error.status === 429 ? [...otherProviders, ...chain] : chain;
+      const target = await pick(ordered, route, optionsFor(state, { excluded }));
       if (!target || active.get(id) !== state) {
         event.decision = { retry: false };
         log(id, "blocked", { task: state.task, reason: "provider-fallback-exhausted" });
@@ -318,13 +290,13 @@ export default {
       const state = active.get(id) ?? await stored(id);
       if (!state.applied) return "No active routing decision.";
       const info = await session(id);
-      const settings = await policy(id, info);
+      const settings = await policy();
       const reassess = outcome === "reassess";
       if (reassess && (!phases.includes(phase) || !reassessmentReasons.includes(reason) ||
           typeof justification !== "string" || !justification.trim() || justification.length > 240)) {
         return "Supply a phase, a reason category, and a concise justification (1–240 characters).";
       }
-      if (reassess && (reason === "architecture" || reason === "security" || reason === "data-integrity")) phase = "critical";
+      if (reassess && phase !== "review" && ["architecture", "security", "data-integrity"].includes(reason)) phase = "critical";
       if (!reassess) state.verification = outcome;
       // Justifications can quote source code or tool output; persist only the fixed category.
       log(id, "verification", { task: state.task, model: state.applied, outcome, phase, reason });
@@ -351,16 +323,21 @@ export default {
         if (state.task === "critical" && state.verification !== "pending" && state.verification !== "passed") {
           return "Resolve the critical verification finding before lowering the capability tier.";
         }
-        chain = [...candidates(task, route), ...availabilityChain(task, route, state.applied)];
+        chain = candidates(task, route);
       }
       const target = await pick(chain, route, optionsFor(state, {
-        excluded: [...state.fallbacks, ...(changePhase ? [] : [state.applied, ...state.escalations])],
+        excluded: [...state.fallbacks, ...(changePhase ? [] : [state.applied, ...state.escalations, ...state.unsuitable])],
       }));
-      if (!target) return "No further eligible model meets the capability, context, cost and privacy constraints. Report the blocker.";
+      if (!target) return "No further eligible model meets the capability, context and cost constraints. Report the blocker.";
       const current = modelOf(await session(id));
       if (current !== state.applied || selectionChanged(selection(await history(id)), state.selectionID)) return "Model selection changed; routing preserved it.";
-      if (changePhase) state.phases.push(phase);
-      else state.escalations.push(target);
+      if (changePhase) {
+        state.phases.push(phase);
+        state.unsuitable = [];
+      } else {
+        state.escalations.push(target);
+        if (!reassess) state.unsuitable.push(current);
+      }
       const switched = current !== target;
       state.task = task;
       state.failures = 0;
@@ -386,39 +363,26 @@ export default {
 
     await ctx.command.transform((editor) => editor.add({
       name: "routing",
-      description: "Routing status, profiles, session pin/auto, and project privacy",
+      description: "Routing status, eligible models, profiles, and session pins",
       execute: async ({ sessionID, prompt }) => {
         const option = prompt.text.trim().toLowerCase() || "status";
         const info = await session(sessionID);
-        const project = projectOf(info);
         const state = await stored(sessionID);
-        let note = "";
-        if (profiles.has(option)) await ctx.storage.set("global-profile", option);
-        if (["auto", "pin"].includes(option)) {
+        if (profiles.has(option)) await ctx.storage.set(profileKey, option);
+        if (["auto", "free", "pin"].includes(option)) {
           const updated = { ...state, pinned: option === "pin", applied: modelOf(info), selectionID: selection(await history(sessionID)) };
+          if (option !== "pin") updated.completed = true;
           await save(sessionID, updated);
-          if (active.has(sessionID)) active.get(sessionID).pinned = updated.pinned;
-          if (option === "auto" && await readProfile() === "manual") await ctx.storage.set("global-profile", "balanced");
+          if (active.has(sessionID)) Object.assign(active.get(sessionID), updated);
         }
-        if (option === "privacy approve" || option === "public") {
-          if (!(await privacy(project)).approvedAt) await ctx.storage.set(privacyKey(project), { approvedAt: Date.now() });
-          note = " Start a new session with only vetted non-confidential context. Existing sessions are not widened.";
-        }
-        if (option === "privacy restrict") await ctx.storage.remove(privacyKey(project));
-        if (option === "private") {
-          await ctx.storage.set(scopeKey(sessionID), { project, private: true });
-          note = " This session stays restricted.";
-        }
-        const settings = await policy(sessionID, info);
-        const preference = (await privacy(project)).approvedAt ? "approved non-confidential" : "restricted";
-      const scope = settings.publicWork ? "approved non-confidential" : "restricted";
-        const usage = "Usage: /routing status|balanced|free-only|manual|pin|auto|private|privacy approve|privacy restrict";
+        const settings = await policy();
+        const usage = "Usage: /routing status|models|auto|free|manual|pin";
         const status = await stored(sessionID);
-        const selectionInfo = unbox(await ctx.model.list()).find((model) => modelKey(model) === base(modelOf(info)));
-        const admissible = selectionInfo && permitted(selectionInfo, settings);
-        const verdict = [...profiles, "status", "auto", "pin", "public", "private", "privacy approve", "privacy restrict"].includes(option)
-          ? `Routing: ${settings.profile}; project: ${preference}; session: ${scope}; selection: ${modelOf(info)}${status.pinned ? " (pinned)" : ""}${admissible ? "" : " (blocked by policy or unavailable)"}; Gemini free-project check: ${settings.googleKey ? "current" : "required"}.${note}`
-          : usage;
+        const eligible = unbox(await ctx.model.list()).filter((model) => permitted(model, settings)).map(modelKey);
+        const verdict = option === "models" ? `Eligible in ${settings.profile}: ${eligible.join(", ") || "none"}.` :
+          profiles.has(option) || ["status", "pin"].includes(option)
+            ? `Routing: ${settings.profile}; selection: ${modelOf(info)}${status.pinned ? " (pinned)" : ""}${eligible.includes(base(modelOf(info))) ? "" : " (off or unavailable)"}; ChatGPT sign-in: ${settings.openaiOAuth ? "pinned" : "not pinned"}.`
+            : usage;
         await ctx.session.synthetic({ sessionID, text: verdict, description: verdict, metadata: { routingStatus: true }, resume: false });
       },
     }));
@@ -441,7 +405,8 @@ export default {
           if (!step) continue;
           log(id, "execution", { ...step, billing: billingClass(step.model), outcome: event.data.finish ?? "failed",
             tokens: event.data.tokens, cost: event.data.cost });
-          if (event.type === "session.step.ended" && implementation.has(step.task)) {
+          if (event.type === "session.step.ended" && implementation.has(step.task) &&
+              (event.data.finish !== "tool-calls" || executed.get(id)?.has(base(step.model)))) {
             const ref = base(step.model);
             if (executed.has(id)) executed.get(id).add(ref);
             const recorded = (await ctx.storage.get(`work/${id}`)) ?? [];

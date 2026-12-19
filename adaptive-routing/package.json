@@ -1,8 +1,8 @@
 {
   "name": "opencode-model-routing-plugin",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Adaptive, free-first model routing plugin for OpenCode with cost, privacy, and provider guards",
+  "description": "Adaptive model routing across OpenCode Free, Go, and ChatGPT with native fallback and cost guards",
   "type": "module",
   "main": "index.js",
   "license": "MIT",

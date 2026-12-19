@@ -1,7 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classify, candidates, models, permitted, permittedEndpoint, retryAfter, verifiedChatGPTMethod } from "./policy.mjs";
-import { availabilityChain, escalationChain, privacyAllowed, contextFits, isContinuation } from "./policy.mjs";
+import { classify, candidates, contextFits, escalationChain, isContinuation, models, permitted,
+  permittedEndpoint, retryAfter, verifiedChatGPTMethod } from "./policy.mjs";
+
+test("cheapest-capable policy distinguishes SDLC work and keeps free mode outside Go", () => {
+  assert.equal(classify({ text: "Use @debugging-and-error-recovery to diagnose this regression" }), "debug");
+  assert.equal(classify({ text: "Review the authentication changes", agent: "general" }), "review");
+  assert.equal(classify({ text: "Map the codebase", agent: "plan" }), "plan");
+  assert.equal(candidates("engineering")[0], models.qwen);
+  assert.equal(candidates("routine")[0], models.deepLow);
+  assert.ok(candidates("engineering").includes(models.goDeepHigh));
+  assert.equal(candidates("engineering", { freeOnly: true })[0], models.deepHigh);
+  assert.ok(candidates("review", { implementer: ["opencode/deepseek-v4.1-flash-free"] })
+    .every((ref) => !ref.includes("/deepseek-")));
+});
+
+test("Go accepts native inference endpoints without permitting direct API billing", () => {
+  const go = { providerID: "opencode-go", id: "hy4-flash", modelID: "hy4-flash",
+    enabled: true, type: "chat", capabilities: { tools: true }, cost: [{ input: 0.07, output: 0.281 }] };
+  assert.ok(permitted(go, {}));
+  assert.ok(!permitted(go, { freeOnly: true }));
+  assert.ok(!permitted({ ...go, providerID: "openai" }, {}));
+  const root = "https://opencode.ai/inference/go";
+  assert.ok(permittedEndpoint("opencode-go", `${root}/openai/v1/responses`, "POST"));
+  assert.ok(permittedEndpoint("opencode-go", `${root}/anthropic/v1/messages`, "POST"));
+  assert.ok(permittedEndpoint("opencode-go", `${root}/google/v1beta/interactions?alt=sse`, "POST"));
+  assert.ok(permittedEndpoint("opencode-go", "wss://opencode.ai/inference/go/openai/v1/responses", "WS"));
+  assert.ok(!permittedEndpoint("opencode-go", `${root}/openai/v1/responses/compact`, "POST"));
+  assert.ok(!permittedEndpoint("opencode-go", `${root}/openai/v1/responses?key=other`, "POST"));
+});
 
 test("ordinary work stays free; risk beats wording like 'quick'", () => {
   assert.equal(classify({ text: "Fix the typo in README.md" }), "routine");
@@ -13,34 +40,26 @@ test("ordinary work stays free; risk beats wording like 'quick'", () => {
   assert.equal(classify({ text: "Read the repo and map its structure" }), "explore");
 });
 
-test("availability fallback retains cost tier and minimum task capability", () => {
-  assert.deepEqual(candidates("engineering", { publicWork: false }), [models.deepHigh]);
-  assert.deepEqual(candidates("engineering", { publicWork: true }).slice(0, 3),
-    [models.deepHigh, models.mimo, models.heliumLow]);
-  assert.deepEqual(candidates("critical", { freeOnly: true, publicWork: false }), []);
-  assert.deepEqual(candidates("critical", { freeOnly: true, publicWork: true }), [models.hydrogenHigh]);
-  assert.equal(candidates("critical", {}).at(0), models.solHigh);
-  assert.equal(candidates("escalated", {}).at(0), models.solMedium);
-  assert.equal(candidates("review", { publicWork: true, implementer: models.deepHigh }).at(0), models.hydrogenHigh);
-  assert.ok(!candidates("review", { publicWork: true, implementer: models.hydrogenHigh }).includes(models.hydrogenHigh));
+test("critical intake uses a stronger tier ahead of the free availability fallback", () => {
+  assert.equal(candidates("critical")[0], models.glmPro);
+  assert.ok(candidates("critical").includes(models.solHigh));
+  assert.equal(candidates("critical").at(-1), models.deepMax);
+  assert.deepEqual(candidates("critical", { freeOnly: true }), [models.deepMax]);
 });
 
-test("unapproved, repriced, mis-authenticated and non-public routes fail closed", () => {
+test("unapproved, repriced, disabled and mis-authenticated routes are off", () => {
   const deep = { providerID: "opencode", id: "deepseek-v4.1-flash-free", modelID: "deepseek-v4.1-flash-free",
     type: "chat", cost: [{ input: 0, output: 0 }], capabilities: { tools: true }, enabled: true };
   const gpt = { ...deep, providerID: "openai", id: "gpt-6.2-sol", modelID: "gpt-6.2-sol", cost: [] };
-  const google = { ...deep, providerID: "google", id: "gemini-4-hydrogen", modelID: "gemini-4-hydrogen" };
   assert.ok(permitted(deep, {}));
   assert.ok(!permitted({ ...deep, id: "other-free" }, {}));
   assert.ok(!permitted({ ...deep, modelID: "paid-alias" }, {}));
   assert.ok(!permitted({ ...deep, cost: [{ input: 0, output: 1 }] }, {}));
-  assert.ok(!permitted(deep, { zenConnected: true }));
+  assert.ok(!permitted({ ...deep, enabled: false }, {}));
   assert.ok(!permitted(gpt, { openaiOAuth: false }));
   assert.ok(!permitted(gpt, { openaiOAuth: true, freeOnly: true }));
   assert.ok(permitted(gpt, { openaiOAuth: true }));
-  assert.ok(!permitted(google, { googleKey: true, publicWork: false }));
-  assert.ok(!permitted(google, { googleKey: false, publicWork: true }));
-  assert.ok(permitted(google, { googleKey: true, publicWork: true }));
+  assert.ok(!permitted({ ...gpt, cost: [{ input: 0.1, output: 0.5 }] }, { openaiOAuth: true }));
 });
 
 test("Retry-After supports delta-seconds and HTTP dates", () => {
@@ -81,34 +100,30 @@ test("legacy ChatGPT OAuth and approved free transports keep separate endpoints"
   assert.ok(!permittedEndpoint("openai", "https://api.openai.com/v1/responses", "POST", legacy));
   assert.ok(!permittedEndpoint("openai", "https://chatgpt.com/backend-api/other", "POST", legacy));
   assert.ok(permittedEndpoint("opencode", "https://opencode.ai/inference/openai/v1/chat/completions", "POST"));
-  assert.ok(!permittedEndpoint("opencode", "https://opencode.ai/inference/openai/v1/responses", "POST"));
-  assert.ok(permittedEndpoint("google", "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse", "POST"));
-  assert.ok(!permittedEndpoint("google", "https://generativelanguage.googleapis.com/v1beta/cachedContents", "POST"));
-  assert.ok(!permittedEndpoint("google", "https://generativelanguage.googleapis.com/v1beta/interactions?key=other", "POST"));
+  assert.ok(permittedEndpoint("opencode", "https://opencode.ai/inference/openai/v1/responses", "POST"));
+  assert.ok(!permittedEndpoint("google", "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse", "POST"));
+  assert.ok(!permittedEndpoint("opencode", "https://opencode.ai/inference/go/openai/v1/responses", "POST"));
 });
 
-test("substantive availability fallback crosses free providers before subscription", () => {
-  const refs = availabilityChain("engineering", { publicWork: true }, models.deepHigh);
-  assert.ok(refs.indexOf(models.heliumMedium) < refs.indexOf(models.solMedium));
-  assert.ok(!availabilityChain("engineering", { freeOnly: true }, models.deepHigh).some((ref) => ref.startsWith("openai/")));
-  assert.deepEqual(availabilityChain("routine", { publicWork: false }, models.deepLow).slice(-1), [models.luna]);
+test("substantive availability fallback crosses free, Go and ChatGPT lanes", () => {
+  const refs = candidates("engineering");
+  assert.ok(refs.indexOf(models.goDeepHigh) < refs.indexOf(models.deepHigh));
+  assert.ok(refs.indexOf(models.deepHigh) < refs.indexOf(models.luna));
+  assert.ok(candidates("engineering", { freeOnly: true }).every((ref) => ref.startsWith("opencode/")));
 });
 
 test("capability escalation advances without returning from Sol high to Sol medium", () => {
-  assert.equal(escalationChain("engineering", { publicWork: true }, models.deepHigh)[0], models.hydrogenHigh);
+  assert.equal(escalationChain("engineering", {}, models.deepHigh)[0], models.deepMax);
   assert.deepEqual(escalationChain("critical", {}, models.solHigh), [models.astraHigh]);
   assert.deepEqual(escalationChain("critical", {}, models.astraHigh), []);
   assert.ok(isContinuation("Continue with the previous fix"));
   assert.ok(!isContinuation("Add a separate test"));
 });
 
-test("independence excludes every known implementation family, and privacy cannot widen old sessions", () => {
-  const chain = candidates("review", { publicWork: true, implementer: [models.deepHigh, models.heliumLow] });
-  assert.ok(!chain.some((ref) => ref.startsWith("google/") || ref === models.deepHigh));
-  assert.ok(privacyAllowed({ approvedAt: 100 }, { project: "p", approval: 100 }, "p"));
-  assert.ok(!privacyAllowed({ approvedAt: 101 }, { project: "p", approval: 100 }, "p"));
-  assert.ok(!privacyAllowed({ approvedAt: 100 }, { project: "p", approval: 100, private: true }, "p"));
-  assert.ok(!privacyAllowed({ approvedAt: 100 }, { project: "other", approval: 100 }, "p"));
+test("independent review excludes implementation families even across providers", () => {
+  const chain = candidates("review", { implementer: [models.goDeepHigh, models.goLuna, models.mimoPro] });
+  assert.ok(chain.length > 0);
+  assert.ok(!chain.some((ref) => /\/(?:deepseek-|gpt-|mimo-)/.test(ref)));
 });
 
 test("fallback rejects insufficient or unknown input capacity", () => {

@@ -1,24 +1,36 @@
 const zen = "opencode/";
-const google = "google/";
+const go = "opencode-go/";
 const gpt = "openai/";
 
 export const models = Object.freeze({
   deepLow: `${zen}deepseek-v4.1-flash-free#low`,
   deepHigh: `${zen}deepseek-v4.1-flash-free#high`,
+  deepMax: `${zen}deepseek-v4.1-flash-free#max`,
   mimo: `${zen}mimo-v2.6-flash-free`,
   nemotron: `${zen}nemotron-3.5-lightning-free`,
-  lite: `${google}gemini-3.5-flash-lite#low`,
-  heliumLow: `${google}gemini-helium#low`,
-  heliumMedium: `${google}gemini-helium#medium`,
-  flashMedium: `${google}gemini-3.8-flash#medium`,
-  flashHigh: `${google}gemini-3.8-flash#high`,
-  hydrogenMedium: `${google}gemini-4-hydrogen#medium`,
-  hydrogenHigh: `${google}gemini-4-hydrogen#high`,
+  hyFree: `${zen}hy4-flash-free#high`,
+  museFree: `${zen}muse-ember-1.1-free#medium`,
+  subqFree: `${zen}subq-savant-1.4-free#high`,
+  hyQuick: `${go}hy4-flash#none`,
+  hyHigh: `${go}hy4-flash#high`,
+  goDeepLow: `${go}deepseek-v4.1-flash#low`,
+  goDeepHigh: `${go}deepseek-v4.1-flash#high`,
+  deepPro: `${go}deepseek-v4-pro#high`,
+  mimoGo: `${go}mimo-v2.6-flash`,
+  mimoPro: `${go}mimo-v2.6-pro`,
+  qwen: `${go}qwen3.8-flash#medium`,
+  qwenMax: `${go}qwen4-max#high`,
+  glmLow: `${go}glm-5.3-flash#low`,
+  glmHigh: `${go}glm-5.3-flash#high`,
+  glmPro: `${go}glm-5.4#high`,
+  kimi: `${go}kimi-k3.1-pro#high`,
+  haiku: `${go}claude-haiku-5-5#medium`,
+  haikuHigh: `${go}claude-haiku-5-5#high`,
+  goLuna: `${go}gpt-6-luna#medium`,
+  argon: `${go}gemini-4-argon#medium`,
   luna: `${gpt}gpt-6-luna#low`,
-  solLow: `${gpt}gpt-6.2-sol#low`,
   solMedium: `${gpt}gpt-6.2-sol#medium`,
   solHigh: `${gpt}gpt-6.2-sol#high`,
-  astraMedium: `${gpt}gpt-6.3-astra#medium`,
   astraHigh: `${gpt}gpt-6.3-astra#high`,
 });
 
@@ -31,16 +43,14 @@ export function modelRef(ref) {
 }
 
 const allowlist = new Set(Object.values(models).map(base));
-const publicOnly = (ref) => ref.startsWith(google) || ref === models.mimo || ref === models.nemotron;
 
-export function permitted(model, { zenConnected, openaiOAuth, googleKey, freeOnly, publicWork }) {
-  const ref = modelKey(model);
+export function permitted(model, { openaiOAuth, freeOnly }) {
+  const ref = base(modelKey(model));
   if (!allowlist.has(ref) || model.modelID !== model.id || !model.enabled ||
-      model.status === "deprecated" || !model.capabilities?.tools) return false;
-  if (publicWork === false && publicOnly(ref)) return false;
+      model.type !== "chat" || model.status === "deprecated" || !model.capabilities?.tools) return false;
   if (ref.startsWith(gpt)) return !freeOnly && openaiOAuth && model.cost.length === 0;
-  if (ref.startsWith(google)) return googleKey;
-  return !zenConnected && model.cost.length > 0 && model.cost.every(({ input, output, cache }) =>
+  if (ref.startsWith(go)) return !freeOnly;
+  return model.cost.length > 0 && model.cost.every(({ input, output, cache }) =>
     input === 0 && output === 0 && (cache?.read ?? 0) === 0 && (cache?.write ?? 0) === 0);
 }
 
@@ -69,26 +79,40 @@ export function permittedEndpoint(providerID, address, method, chatGPTMethod) {
     }
     return false;
   }
-  if (method !== "POST") return false;
-  if (providerID === "opencode") return url.href === "https://opencode.ai/inference/openai/v1/chat/completions";
-  if (providerID === "google") {
-    const endpoint = "https://generativelanguage.googleapis.com/v1beta/interactions";
-    return url.href === endpoint || url.href === `${endpoint}?alt=sse`;
-  }
-  return false;
+  if (!["opencode", "opencode-go"].includes(providerID)) return false;
+  const path = providerID === "opencode-go" ? "/inference/go" : "/inference";
+  const openai = `${path}/openai/v1`;
+  if (method === "WS") return url.href === `wss://opencode.ai${openai}/responses`;
+  if (method !== "POST" || url.origin !== "https://opencode.ai") return false;
+  const endpoint = `${url.pathname}${url.search}`;
+  if ([`${openai}/chat/completions`, `${openai}/responses`].includes(endpoint)) return true;
+  if (providerID !== "opencode-go") return false;
+  const interactions = `${path}/google/v1beta/interactions`;
+  return [`${path}/anthropic/v1/messages`, interactions, `${interactions}?alt=sse`].includes(endpoint);
 }
 
-export function classify({ text = "", agent, previous, media = false }) {
+export function classify({ text = "", agent, previous, media = false, skills = [] }) {
   if (isContinuation(text) && previous) return previous;
-  if (/\b(?:architecture|architectural|security-sensitive|authentication|authori[sz]ation|cryptograph\w*|concurrency|race condition|data integrity|irreversible|production migration)\b/i.test(text)) return "critical";
-  if (/\b(?:review|adversarial verification|doubt-driven-development|code-review-and-quality)\b/i.test(text) && !/\b(?:implement|build|add)\b/i.test(text)) return "review";
-  if (media || /\b(?:screenshot|visual verification|pixel-perfect|multimodal)\b/i.test(text)) return "visual";
-  if (/\b(?:complex|difficult|cross-service|cross-system|multi-service|significant integration|design spec)\b/i.test(text)) return "complex";
-  if (/\b(?:typo|spelling|documentation-only|routine git|context-engineering|readme|changelog)\b/i.test(text) && !/\b(?:implement|refactor|integration|test suite)\b/i.test(text)) return "routine";
-  if (/\b(?:focused fix|narrow fix|small technical decision)\b/i.test(text)) return "focused";
-  if (agent === "explore" || /\b(?:explore|map|summari[sz]e|list|extract|locate|find)\b.{0,65}\b(?:repo(?:sitory)?|files?|codebase|structure|symbols?|logs?)\b/i.test(text)) return "explore";
+  const hints = [text, ...skills].join("\n");
+  if (/\b(?:review|adversarial verification|doubt-driven-development|code-review-and-quality)\b/i.test(hints) && !/\b(?:implement|build|add)\b/i.test(text)) return "review";
+  if (/\b(?:architecture|architectural|security-and-hardening|security-sensitive|authentication|authori[sz]ation|concurrency|race condition|data integrity|irreversible|production migration)\b/i.test(hints)) return "critical";
+  if (media || /\b(?:screenshot|visual verification|pixel-perfect|multimodal)\b/i.test(hints)) return "visual";
+  if (/\b(?:complex|difficult|cross-service|cross-system|multi-service|significant integration)\b/i.test(hints)) return "complex";
+  if (/\b(?:debug|diagnose|root cause|regression|debugging-and-error-recovery)\b/i.test(hints)) return "debug";
+  if (agent === "plan" || /\b(?:design spec|spec-driven-development|planning-and-task-breakdown|idea-refine|interview-me|implementation plan)\b/i.test(hints)) return "plan";
+  if (/\b(?:verify|run the tests|rerun the checks|validate the fix)\b/i.test(text) && !/\b(?:implement|build|add|fix the bug)\b/i.test(text)) return "verify";
+  if (/\b(?:typo|spelling|documentation-only|routine git|context-engineering|readme|changelog)\b/i.test(hints) && !/\b(?:implement|refactor|integration|test suite)\b/i.test(text)) return "routine";
+  if (/\b(?:focused fix|narrow fix|small technical decision)\b/i.test(hints)) return "focused";
+  if (agent === "explore" || /\b(?:explore|map|summari[sz]e|list|extract|locate|find)\b.{0,65}\b(?:repo(?:sitory)?|files?|codebase|structure|symbols?|logs?)\b/i.test(hints)) return "explore";
   if (agent === "general") return "subagent";
   return "engineering";
+}
+
+export function skillPhase(id) {
+  const phase = classify({ skills: [id] });
+  // Workflow and implementation skills can apply at any phase. Use their
+  // checkpoints to report a phase change rather than guessing from their name.
+  return ["plan", "debug", "review", "critical"].includes(phase) ? phase : undefined;
 }
 
 export function isContinuation(text) {
@@ -96,70 +120,71 @@ export function isContinuation(text) {
 }
 
 export function family(ref) {
-  const b = base(ref);
-  if (b.startsWith(google)) return "gemini";
-  if (b.startsWith(gpt)) return "openai";
-  return b;
+  const { providerID, id } = modelRef(base(ref));
+  if (providerID === "openai" || id.startsWith("gpt-")) return "openai";
+  // Match free and paid copies, including across providers.
+  return id.split(/[-\d]/)[0];
 }
 
-export function candidates(task, { freeOnly = false, publicWork = false, implementer = "" } = {}) {
-  const m = models;
-  const chains = {
-    explore: [m.nemotron, m.lite, m.deepLow],
-    routine: [m.deepLow, m.lite, m.mimo],
-    engineering: [m.deepHigh, m.mimo, m.heliumLow, m.flashMedium],
-    subagent: [m.heliumLow, m.deepHigh, m.mimo, m.flashMedium],
-    focused: [m.deepLow, m.heliumLow, m.mimo],
-    multimodal: [m.flashMedium, m.hydrogenHigh],
-    visual: [m.flashMedium, m.hydrogenHigh, m.deepHigh],
-    review: [m.hydrogenHigh, m.deepHigh, m.mimo, m.solMedium],
-    complex: freeOnly ? [m.hydrogenMedium, m.flashHigh] : [m.solMedium, m.hydrogenMedium, m.flashHigh],
-    critical: freeOnly ? [m.hydrogenHigh] : [m.solHigh, m.astraHigh],
-    escalated: freeOnly ? [m.hydrogenHigh, m.flashHigh] : [m.solMedium, m.hydrogenHigh, m.flashHigh],
-    "escalated-critical": freeOnly ? [m.hydrogenHigh] : [m.solHigh, m.astraHigh],
-    exceptional: freeOnly ? [m.hydrogenHigh] : [m.astraMedium, m.solHigh],
-    "exceptional-critical": freeOnly ? [m.hydrogenHigh] : [m.astraHigh, m.solHigh],
-  };
-  const families = new Set([implementer].flat().filter(Boolean).map(family));
-  return (chains[task] ?? []).filter((ref) => (!freeOnly || !ref.startsWith(gpt)) &&
-    (publicWork || !publicOnly(ref)) && (task !== "review" || !families.has(family(ref))));
-}
+const m = models;
+const visualGo = [m.haiku, m.mimoGo, m.goLuna, m.qwen, m.argon];
+const visualFree = [m.museFree, m.mimo, m.subqFree, m.hyFree, m.deepHigh];
+const goRoutes = {
+  routine: [m.hyQuick, m.goDeepLow, m.glmLow],
+  focused: [m.hyHigh, m.goDeepLow, m.haiku],
+  engineering: [m.qwen, m.goDeepHigh, m.glmHigh, m.haiku],
+  explore: [m.hyQuick, m.mimoGo, m.glmLow],
+  subagent: [m.haiku, m.qwen, m.goDeepHigh],
+  plan: [m.qwen, m.goDeepHigh, m.glmHigh, m.kimi],
+  debug: [m.qwen, m.goDeepHigh, m.glmHigh, m.deepPro],
+  verify: [m.hyHigh, m.goDeepHigh, m.haiku],
+  complex: [m.goDeepHigh, m.qwen, m.mimoPro, m.deepPro, m.glmPro, m.qwenMax, m.kimi, m.argon],
+  critical: [m.glmPro, m.qwenMax, m.kimi, m.argon],
+  review: [m.haikuHigh, m.glmPro, m.kimi, m.qwenMax, m.mimoPro, m.argon],
+  visual: visualGo,
+  multimodal: visualGo,
+};
+const freeRoutes = {
+  routine: [m.deepLow, m.nemotron, m.hyFree],
+  focused: [m.deepLow, m.hyFree, m.mimo],
+  engineering: [m.deepHigh, m.hyFree, m.mimo, m.subqFree],
+  explore: [m.nemotron, m.deepLow, m.subqFree, m.mimo],
+  subagent: [m.mimo, m.deepHigh, m.hyFree, m.subqFree],
+  plan: [m.deepHigh, m.hyFree, m.subqFree, m.mimo],
+  debug: [m.deepHigh, m.hyFree, m.subqFree, m.mimo],
+  verify: [m.deepHigh, m.hyFree, m.mimo],
+  complex: [m.deepMax, m.subqFree, m.museFree, m.mimo],
+  critical: [m.deepMax],
+  review: [m.hyFree, m.deepHigh, m.subqFree, m.museFree, m.mimo],
+  visual: visualFree,
+  multimodal: visualFree,
+};
 
-export function availabilityChain(task, settings, selected = "") {
-  const m = models;
-  const free = candidates(task, { ...settings, freeOnly: true });
-  if (settings.publicWork && ["engineering", "subagent"].includes(task)) {
-    const helium = free.indexOf(m.heliumLow);
-    if (helium >= 0) free[helium] = m.heliumMedium;
-  }
-  if (settings.freeOnly) return free;
-  const small = ["routine", "explore"].includes(task);
-  const subscription = small ? [m.luna] : task === "focused" ? [m.solLow] :
-    ["engineering", "subagent", "visual", "multimodal"].includes(task) ? [m.solMedium] :
-    candidates(task, settings).filter((ref) => ref.startsWith(gpt));
-  // An availability failure on a high-risk task must not lower its minimum capability.
-  if (task === "critical" && selected.startsWith(gpt)) return subscription;
-  return [...free, ...subscription];
+const goFirst = new Set(["engineering", "subagent", "plan", "debug", "complex", "critical"]);
+
+export function candidates(task, { freeOnly = false, implementer = [] } = {}) {
+  const free = freeRoutes[task] ?? [];
+  const direct = task === "critical" ? [m.solHigh, m.astraHigh] :
+    ["complex", "review", "debug", "visual", "multimodal"].includes(task) ? [m.solMedium] : [m.luna];
+  // A promotion does not make a model a suitable starting point for high-stakes work.
+  const goModels = goRoutes[task] ?? [];
+  const chain = freeOnly ? free : task === "critical" ? [...goModels, ...direct, ...free] :
+    goFirst.has(task) ? [...goModels, ...free, ...direct] : [...free, ...goModels, ...direct];
+  const families = new Set(implementer.map(family));
+  return task === "review" ? chain.filter((ref) => !families.has(family(ref))) : chain;
 }
 
 export function escalationChain(task, settings, selected) {
-  const m = models;
-  const critical = task === "critical";
-  const free = settings.publicWork ? [m.hydrogenHigh] : [];
-  const steps = critical ? (settings.freeOnly ? free : [m.solHigh, m.astraHigh]) :
-    [...free, m.solMedium, m.solHigh, m.astraMedium, m.astraHigh];
-  const index = steps.indexOf(selected);
-  return steps.slice(index + 1).filter((ref) => (!settings.freeOnly || !ref.startsWith(gpt)));
+  const steps = settings.freeOnly ? [m.deepMax, m.hyFree, m.subqFree, m.museFree] : task === "critical"
+    ? [m.glmPro, m.qwenMax, m.kimi, m.argon, m.solHigh, m.astraHigh]
+    : [m.deepMax, m.qwen, m.goDeepHigh, m.deepPro, m.glmPro, m.qwenMax, m.kimi, m.argon, m.solHigh, m.astraHigh];
+  if (settings.freeOnly && task === "critical") return [];
+  return steps.slice(steps.indexOf(selected) + 1);
 }
 
 export function contextFits(limit, estimate) {
   const capacity = Math.min(limit?.input ?? Infinity, limit?.context ?? Infinity);
   return Number.isFinite(capacity) && estimate + Math.max(4096, Math.ceil(estimate * 0.15)) <= capacity;
-}
-
-export function privacyAllowed(preference, scope, project) {
-  return !!preference?.approvedAt && scope?.project === project &&
-    scope.approval === preference.approvedAt && !scope.private;
 }
 
 export function retryAfter(value, now = Date.now()) {
