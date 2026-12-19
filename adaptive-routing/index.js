@@ -102,15 +102,18 @@ export default {
       const parent = info.parentID && await session(info.parentID);
       const role = info.parentID && unbox(await ctx.agent.get({ agentID: info.agent }))?.model;
       const roleModel = role && modelKey(role) === current;
-      const inherited = parent && current === modelOf(parent) && !roleModel;
+      const inherited = parent?.model && current === modelKey(parent.model) && !roleModel;
       const selectionID = selection(messages);
       const previousRouterVersion = !Object.hasOwn(previous, "selectionID") && current === previous.applied;
       const defaultModel = !previous.applied && !inherited && !roleModel && unbox(await ctx.model.default());
+      // ctx.model.default() may return a model entry (`id`) or an editor-style reference (`modelID`).
+      const defaultKey = defaultModel && (defaultModel.id ? modelKey(defaultModel) :
+        `${defaultModel.providerID}/${defaultModel.modelID}`);
       const variant = modelRef(current).variant;
       const changed = (selectionChanged(selectionID, previous.selectionID) && !previousRouterVersion) ||
         (previous.applied ? current !== previous.applied :
-          roleModel || (variant && variant !== "default") ||
-          base(current) !== (defaultModel ? base(modelKey(defaultModel)) : base(models.deepHigh)));
+          roleModel || (variant && variant !== "default" && current !== defaultKey) ||
+          base(current) !== (defaultKey ? base(defaultKey) : base(models.deepHigh)));
       const pinned = !inherited && (changed || (previousRouterVersion ? previous.manual && !previous.auto : previous.pinned));
       const manual = settings.profile === "manual" || !!pinned;
       const media = new Set(followup(previous, event.prompt.text) ? previous.media ?? [] : []);

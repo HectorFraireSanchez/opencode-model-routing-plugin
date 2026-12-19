@@ -6,14 +6,14 @@ import { join } from "node:path";
 import router from "./index.js";
 import { base, modelKey, modelRef, models } from "./policy.mjs";
 
-async function fixture(t, refs) {
+async function fixture(t, refs, { defaultModel: configured, current } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "routing-test-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const storage = new Map();
   const hooks = new Map();
   const recorded = [];
-  const defaultModel = modelRef(base(models.deepHigh));
-  const info = { model: defaultModel };
+  const defaultModel = configured ?? modelRef(base(models.deepHigh));
+  const info = { model: current ? modelRef(current) : defaultModel };
   const inventory = refs.map((ref) => ({
     ...modelRef(base(ref)), modelID: modelRef(ref).id, enabled: true, type: "chat", capabilities: { tools: true, input: ["text"] },
     cost: ref.startsWith("openai/") ? [] : [{ input: 0, output: 0 }],
@@ -128,4 +128,13 @@ test("manual effort is preserved until auto or free clears the pin", async (t) =
   await command("free");
   await admit("Implement validation");
   assert.equal(selected(), models.deepHigh);
+});
+
+test("a default model reference in editor shape is not treated as a manual pin", async (t) => {
+  const { admit, selected } = await fixture(t, [models.qwen, models.deepHigh], {
+    defaultModel: { providerID: "opencode-go", modelID: "qwen3.8-flash", variant: "medium" },
+    current: models.qwen,
+  });
+  await admit("Implement a parser");
+  assert.equal(selected(), models.qwen);
 });
