@@ -1,10 +1,30 @@
 {
-  "name": "opencode-adaptive-routing",
+  "name": "opencode-model-routing-plugin",
   "version": "1.0.0",
   "private": true,
-  "description": "Free-first adaptive model routing for OpenCode",
+  "description": "Adaptive, free-first model routing plugin for OpenCode with cost, privacy, and provider guards",
   "type": "module",
   "main": "index.js",
+  "license": "MIT",
+  "author": "Hector Fraire Sanchez (https://github.com/HectorFraireSanchez)",
+  "homepage": "https://github.com/HectorFraireSanchez/opencode-model-routing-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HectorFraireSanchez/opencode-model-routing-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/HectorFraireSanchez/opencode-model-routing-plugin/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "model-routing",
+    "ai-agents",
+    "llm"
+  ],
   "scripts": {
     "test": "node --test"
   }

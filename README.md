@@ -1,10 +1,15 @@
-# OpenCode adaptive routing
+# OpenCode Model Routing Plugin
 
-A small local plugin for **OpenCode 2.6.4** that routes each request to a suitable model: zero-cost models first, a ChatGPT subscription only when the work justifies it, and hard guards around cost, privacy, and network endpoints.
+[![Tests](https://github.com/HectorFraireSanchez/opencode-model-routing-plugin/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/HectorFraireSanchez/opencode-model-routing-plugin/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-The router is a single OpenCode plugin folder. It has no server, no external classifier, and no runtime dependencies. Classification and routing are local; model changes use OpenCode's native session API.
+Adaptive, free-first model routing for **OpenCode 2.6.4**.
 
-> Model IDs and hook APIs in this repository are the ones used by OpenCode 2.6.4 in December 2026. If the catalog changes, update `adaptive-routing/policy.mjs` and the default pins in `opencode.json`.
+This local plugin routes each request to a suitable model: zero-cost models first, a ChatGPT subscription only when the work justifies it, and hard guards around cost, privacy, and provider endpoints. It is built for long-running agent sessions where most work should stay cheap and stronger models should be selected on evidence, not habit.
+
+The router is one plugin folder with **no dependencies, no server, and no external classifier**. Classification and routing are local; model changes use OpenCode's native session API. It is an independent project and is not affiliated with or endorsed by OpenCode.
+
+> Tested with OpenCode 2.6.4. Model IDs and hook APIs move with the OpenCode catalog; if yours differ, update `adaptive-routing/policy.mjs` and the default pins in `opencode.json`.
 
 ## What it does
 
@@ -18,7 +23,16 @@ The router is a single OpenCode plugin folder. It has no server, no external cla
 - **Protects auxiliary quota.** Titles are fixed, warming is off, and summary/compaction run on a free model. ChatGPT cannot be used for auxiliary inference.
 - **Writes an audit trail.** Routes, executions, failures, blocked requests, and checkpoints are appended to a JSONL file. Prompts and free-form checkpoint justifications are not logged.
 
-## Files
+## Design principles
+
+- **Native hooks, no proxy.** The plugin uses OpenCode's session, model, tool, and transport hooks. There is no gateway process, extra network hop, or second model call for classification.
+- **Policy is pure and testable.** Routing chains and guard predicates live in `policy.mjs`; `index.js` only wires them to hooks and session state.
+- **Fail closed.** Unknown models, unpinned credentials, unexpected endpoints, and unapproved privacy scopes are rejected instead of silently downgraded.
+- **Evidence over habit.** Free models handle routine work; escalation requires a checkpoint, a failure, or an availability event, and is bounded per task.
+- **No replay.** Native retry resumes the same step, so completed prompts and tool calls are not replayed on a fallback model.
+- **Metadata-only audit.** `routing.jsonl` records what was routed and why in category terms, not prompt content.
+
+## Repository layout
 
 ```text
 adaptive-routing/
@@ -30,9 +44,13 @@ adaptive-routing/
 examples/
   opencode.json       Configuration template to merge into your OpenCode config
   AGENTS.md           Routing instructions to merge into AGENTS.md
+.github/workflows/
+  test.yml            CI: runs the test suite on Node.js 22 and 24
+LICENSE               MIT license
+SECURITY.md           Vulnerability reporting and security model
 ```
 
-`policy.mjs` holds the decisions; `index.js` connects them to OpenCode hooks. That is the whole architecture.
+`policy.mjs` holds the decisions and is independently unit-tested. `index.js` connects those decisions to OpenCode's native lifecycle hooks and session state. That is the whole architecture.
 
 ## Requirements
 
@@ -212,7 +230,7 @@ cd adaptive-routing
 npm test
 ```
 
-All 11 tests should pass. They cover classification, cost/privacy guards, endpoint pinning, fallback ordering, escalation, context limits, and checkpoint progression.
+All 11 tests should pass. They cover classification, cost/privacy guards, endpoint pinning, fallback ordering, escalation, context limits, and checkpoint progression. GitHub Actions runs the same suite on Node.js 22 and 24 via [`.github/workflows/test.yml`](.github/workflows/test.yml).
 
 ## Commands
 
@@ -312,3 +330,15 @@ Useful events: `route`, `execution`, `provider-failure`, `blocked`, `verificatio
 - The privacy guard is session-level. It does not scan files or classify content.
 - The endpoint guard covers this plugin's model requests. It is not a sandbox for other plugins, direct shell/network calls, or other applications.
 - Model IDs, variants, and free-tier availability are tied to the OpenCode catalog and provider terms at install time.
+
+## Contributing
+
+Issues and pull requests are welcome. Run `npm test` from `adaptive-routing` before submitting. Keep routing decisions in `policy.mjs`, hook wiring in `index.js`, and do not include real credentials, prompts, or audit logs.
+
+## Security
+
+Please report vulnerabilities privately. See [`SECURITY.md`](SECURITY.md) for the reporting channel and the plugin's security model.
+
+## License
+
+[MIT](LICENSE) © 2026 Hector Fraire Sanchez.
