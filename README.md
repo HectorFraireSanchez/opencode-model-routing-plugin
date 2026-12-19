@@ -28,8 +28,8 @@ adaptive-routing/
   policy.test.mjs     Policy tests
   checkpoint.test.mjs Checkpoint/escalation integration test
 examples/
-  opencode.json       Configuration template
-  AGENTS.md           Routing instructions for the agent
+  opencode.json       Configuration template to merge into your OpenCode config
+  AGENTS.md           Routing instructions to merge into AGENTS.md
 ```
 
 `policy.mjs` holds the decisions; `index.js` connects them to OpenCode hooks. That is the whole architecture.
@@ -37,16 +37,58 @@ examples/
 ## Requirements
 
 - OpenCode **2.6.4** (the version this plugin was built and tested against).
-- Zero-cost models from the `opencode` provider in your OpenCode catalog. The router permits them only when their catalog cost is zero and no active `opencode` provider connection is present.
+- The free models that appear in your OpenCode model list. The router permits a model only when its listed price is $0 and no active `opencode` provider connection is present.
 - Optional: a ChatGPT OAuth connection for subscription models.
 - Optional: a Gemini API key for Google models, plus a free-tier attestation (see below).
 - Node.js 22 or newer to run the tests. The plugin itself runs inside OpenCode.
 
 ## Install
 
-### 1. Copy the plugin
+OpenCode loads plugins from its **configuration folder** (`~/.config/opencode`), not from wherever you cloned this repository. You must copy the `adaptive-routing` folder into that folder and point `opencode.json` at it.
 
-The plugin is loaded from the OpenCode configuration directory, not from this repository.
+**Short version:**
+
+1. Copy `adaptive-routing/` from this repository to `~/.config/opencode/adaptive-routing/`.
+2. Add the plugin entry to `~/.config/opencode/opencode.json`.
+3. Add the agent instructions to `AGENTS.md`.
+4. Reload OpenCode and run `/routing status`.
+
+### Where everything goes
+
+| Item | Location |
+| --- | --- |
+| Plugin folder (required) | `C:\Users\<you>\.config\opencode\adaptive-routing\` on Windows; `~/.config/opencode/adaptive-routing/` on macOS/Linux |
+| OpenCode config (required) | `C:\Users\<you>\.config\opencode\opencode.json` on Windows; `~/.config/opencode/opencode.json` on macOS/Linux |
+| Agent instructions (recommended) | `C:\Users\<you>\.config\opencode\AGENTS.md` or a project's `AGENTS.md` |
+| Audit log (created automatically) | `routing.jsonl` inside the `stateDirectory` you choose in `opencode.json` |
+| This repository | Anywhere. OpenCode does not load it directly. |
+
+On Windows the folder is `C:\Users\<you>\.config\opencode` — **not** `%APPDATA%`. To confirm the exact folder OpenCode uses, run `opencode debug paths` and read the `config` line. If `opencode` is not recognized on Windows because it is not on `PATH`, use:
+
+```powershell
+$cli = (Get-Process opencode-cli | Select-Object -First 1).Path
+& $cli debug paths
+```
+
+After installation, the relevant files should look like this:
+
+```text
+C:\Users\<you>\.config\opencode\
+  opencode.json
+  AGENTS.md
+  adaptive-routing\
+    index.js
+    policy.mjs
+    package.json
+    policy.test.mjs
+    checkpoint.test.mjs
+```
+
+Do not copy the whole repository into the configuration folder. Only `adaptive-routing/` goes there; `examples/` and this README stay in the repository.
+
+### 1. Copy the plugin folder into the configuration folder
+
+Run these commands from the root of this repository (the folder containing this README).
 
 **Windows (PowerShell)**
 
@@ -55,6 +97,7 @@ $config = "$env:USERPROFILE\.config\opencode"
 New-Item -ItemType Directory -Force $config | Out-Null
 Copy-Item -Recurse -Force .\adaptive-routing $config
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\state\opencode" | Out-Null
+Test-Path "$config\adaptive-routing\index.js"   # should print True
 ```
 
 **macOS / Linux**
@@ -62,13 +105,19 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\state\opencode" | O
 ```bash
 mkdir -p ~/.config/opencode ~/.local/state/opencode
 cp -R adaptive-routing ~/.config/opencode/
+test -f ~/.config/opencode/adaptive-routing/index.js && echo OK
 ```
 
-### 2. Configure OpenCode
+This copies the plugin to `~/.config/opencode/adaptive-routing`. There is no `npm install` step; the plugin has no dependencies.
 
-Merge the routing entry from [`examples/opencode.json`](examples/opencode.json) into your global `opencode.json` (normally `~/.config/opencode/opencode.json`). If you do not have one, copy the example and edit it.
+### 2. Add the plugin entry to `opencode.json`
 
-The required part is the plugin entry:
+Edit `~/.config/opencode/opencode.json` (Windows: `C:\Users\<you>\.config\opencode\opencode.json`).
+
+- If the file already exists, add the object below to its existing `"plugins"` array. Do not replace the whole file.
+- If the file does not exist, copy [`examples/opencode.json`](examples/opencode.json) to `opencode.json`, then edit the values described below.
+
+Required entry:
 
 ```json
 {
@@ -76,18 +125,18 @@ The required part is the plugin entry:
     {
       "package": "./adaptive-routing",
       "options": {
-        "stateDirectory": "C:\\Users\\YOUR_NAME\\.local\\state\\opencode",
-        "chatGPTCredential": "cred_REPLACE_WITH_OPENAI_OAUTH_CONNECTION_ID",
-        "googleFreeCredential": "cred_REPLACE_WITH_GOOGLE_KEY_CONNECTION_ID"
+        "stateDirectory": "C:\\Users\\YOUR_NAME\\.local\\state\\opencode"
       }
     }
   ]
 }
 ```
 
-`./adaptive-routing` is resolved relative to the configuration file. Keep the folder next to `opencode.json`.
+- `"package": "./adaptive-routing"` is relative to `opencode.json`. Because step 1 copied the folder into the configuration folder, this points to `~/.config/opencode/adaptive-routing`. Do not put the repository path here.
+- `stateDirectory` is required. It is the absolute path of a folder where the plugin can write `routing.jsonl`. The folder must already exist (step 1 creates it). `~` is not expanded; on macOS or Linux use a path such as `/Users/you/.local/state/opencode`.
+- `examples/opencode.json` also includes optional ChatGPT and Google credentials plus model-pin, warming, subagent, and provider/tool settings. If you copy the example, replace or delete its placeholder credential values. An unmatched placeholder simply leaves that provider disabled.
 
-`stateDirectory` must be an absolute path the server can write to; `~` is not expanded. On macOS or Linux use a POSIX path such as `/Users/you/.local/state/opencode`.
+Plugin options:
 
 | Option | Required | Meaning |
 | --- | --- | --- |
@@ -107,19 +156,29 @@ Use the `connections[].id` where `type` is `credential`:
 - under `"id": "openai"`, the connection with `"method": "oauth"` (Sign in with ChatGPT);
 - under `"id": "google"`, the connection with `"method": "key"`.
 
-If `opencode` is not on `PATH` on Windows, get the executable with `(Get-Process opencode-cli).Path` and invoke it with `&`.
+If `opencode` is not on `PATH` on Windows, use the executable path:
+
+```powershell
+$cli = (Get-Process opencode-cli | Select-Object -First 1).Path
+& $cli auth list --format json
+```
 
 The example also pins summary, title, compaction, and explore to DeepSeek Free `low`, disables warming, limits subagent depth, and denies providers/tools outside this setup. Merge what you need; the router filters its own model allowlist regardless.
 
-### 3. Add the agent instructions
+### 3. Add the agent instructions to `AGENTS.md`
 
-Merge [`examples/AGENTS.md`](examples/AGENTS.md) into your global `AGENTS.md` or a project `AGENTS.md`.
+Merge [`examples/AGENTS.md`](examples/AGENTS.md) into `AGENTS.md` in one of these places:
+
+- **Global:** `~/.config/opencode/AGENTS.md` (Windows: `C:\Users\<you>\.config\opencode\AGENTS.md`). If this file does not exist, copy `examples/AGENTS.md` there.
+- **Per project:** `AGENTS.md` at the root of the project you use with OpenCode.
+
+Keep any existing instructions and append the routing instructions.
 
 This step matters: the router can only reassess or escalate when the agent calls `routing_checkpoint`. The instruction tells the agent when and how to do that. It also states the privacy rule that only a human can approve non-confidential project routing.
 
 ### 4. Reload and verify
 
-Reload OpenCode (`/reload`) or restart it, then run:
+Reload OpenCode (`/reload` inside OpenCode, or restart the app), then run this inside a session:
 
 ```text
 /routing status
@@ -133,11 +192,20 @@ You should see the active profile, project/session privacy, selected model, and 
 /routing status
 ```
 
+If you kept the suggested `stateDirectory`, the audit log is at `C:\Users\<you>\.local\state\opencode\routing.jsonl` (macOS/Linux: `~/.local/state/opencode/routing.jsonl`). Otherwise look in the `stateDirectory` you put in `opencode.json`.
+
 ```powershell
 Get-Content "$env:USERPROFILE\.local\state\opencode\routing.jsonl" -Tail 5
 ```
 
-Run the test suite from the installed folder or this repository:
+Run the test suite from the installed copy in the configuration folder:
+
+```powershell
+cd "$env:USERPROFILE\.config\opencode\adaptive-routing"
+npm test
+```
+
+Or, from the root of this repository:
 
 ```powershell
 cd adaptive-routing
@@ -224,6 +292,7 @@ Useful events: `route`, `execution`, `provider-failure`, `blocked`, `verificatio
 
 ## Troubleshooting
 
+- **The `/routing` command is missing.** OpenCode did not load the plugin. Confirm `adaptive-routing\index.js` exists in the configuration folder, `"package"` is `"./adaptive-routing"`, `opencode.json` is valid JSON, and `stateDirectory` exists. Then reload or restart OpenCode.
 - **A prompt is rejected with a generic server error.** OpenCode 2.6.4 does not always surface the hook's rejection text to every client. Run `/routing status` and check the latest `blocked` record in `routing.jsonl`.
 - **A model is never selected.** Check the profile, project/session privacy, the connection ID in `opencode.json`, the provider connection, and the estimated context size. Zero-cost `opencode` routes require a zero catalog cost and no active `opencode` provider connection. `/routing status` reports whether the current selection is admissible.
 - **No suitable model.** The task may require a capability or privacy scope that the active profile cannot satisfy. Switch profile, start an approved non-confidential session, or accept the blocker.
@@ -232,9 +301,9 @@ Useful events: `route`, `execution`, `provider-failure`, `blocked`, `verificatio
 
 ## Update, disable, and remove
 
-- **Update:** replace the `adaptive-routing` folder, run `npm test`, then `/reload`. Recheck model IDs and free-tier terms when the OpenCode catalog changes.
+- **Update:** from the root of this repository, run the copy command from step 1 again. It overwrites the files in `~/.config/opencode/adaptive-routing`. Then run `npm test` there and `/reload`. Recheck model IDs and free-tier terms when the OpenCode catalog changes.
 - **Temporarily disable:** remove the plugin entry from `opencode.json` and reload. The model, credential, privacy, and endpoint guards are inactive while disabled; use an explicit free model until it is restored.
-- **Remove:** delete the plugin entry and the `adaptive-routing` folder. The audit log is separate and can be deleted independently.
+- **Remove:** delete the plugin entry from `opencode.json`, delete the `adaptive-routing` folder from the configuration folder (Windows: `C:\Users\<you>\.config\opencode\adaptive-routing`), and reload. The audit log is separate and can be deleted independently.
 
 ## Limitations
 
