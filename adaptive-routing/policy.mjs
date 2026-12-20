@@ -192,3 +192,18 @@ export function retryAfter(value, now = Date.now()) {
   if (/^\d+$/.test(value)) return now + Number(value) * 1000;
   return Math.max(0, Date.parse(value) || 0);
 }
+
+// High-capability models are useful for difficult reasoning and risk decisions,
+// but should not silently own an entire long task.
+const premiumModels = new Set([
+  m.deepPro, m.glmPro, m.qwenMax, m.kimi, m.argon, m.solMedium, m.solHigh, m.astraHigh,
+].map(base));
+
+export function isPremium(ref = "") {
+  return premiumModels.has(base(ref));
+}
+
+export function isVerificationCommand(command) {
+  if (typeof command !== "string" || !command.trim()) return false;
+  return /(?:^|[\s;&|])(?:npm|pnpm|yarn|bun|node|npx|pytest|python\s+-m\s+pytest|cargo|go|dotnet|mvn|gradle|make|just|ruff|eslint|tsc|vitest|jest|playwright)\b.*\b(?:test|tests|check|lint|build|typecheck|type-check|compile|verify|tsc|vitest|jest)\b|\b(?:pytest|vitest|jest|playwright\s+test)\b/i.test(command);
+}

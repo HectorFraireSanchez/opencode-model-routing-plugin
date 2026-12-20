@@ -20,9 +20,13 @@ the permissions of your user account. It:
   OpenCode and OpenCode Go use OpenCode's native connection and transport;
 - does not gate routing by project privacy or scan session content. A model
   switch can disclose the working transcript to another eligible provider;
-- keeps prompts, credential values, and free-form checkpoint justifications out
-  of `routing.jsonl` (the audit log records metadata such as model, task,
-  session ID, status, tokens, and reported cost);
+- keeps prompts, file contents, credential values, and free-form checkpoint
+  justifications out of `routing.jsonl` (the audit log records metadata such as
+  model, reasoning variant, task, session ID, status, tokens, reported cost,
+  allowance, cache ratios, budget windows, and decision categories);
+- reads provider response metadata in memory only to account for documented
+  usage fields (OpenCode Go `opencode.allowance` / `billing_source` and
+  provider rate-limit headers) and never logs response bodies;
 - does not remove OpenCode's other permissions or sandbox other plugins, shell
   commands, or network traffic.
 

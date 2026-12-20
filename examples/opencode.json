@@ -6,7 +6,31 @@
       "package": "./adaptive-routing",
       "options": {
         "stateDirectory": "C:\\Users\\YOUR_NAME\\.local\\state\\opencode",
-        "chatGPTCredential": "cred_REPLACE_WITH_OPENAI_OAUTH_CONNECTION_ID"
+        "chatGPTCredential": "cred_REPLACE_WITH_OPENAI_OAUTH_CONNECTION_ID",
+        "budget": {
+          "go": {
+            "monthlyUsd": 10,
+            "softPercent": 70,
+            "hardPercent": 90,
+            "taskSharePercent": 15,
+            "criticalTaskSharePercent": 25
+          },
+          "chatgpt": {
+            "softPercent": 70,
+            "hardPercent": 90,
+            "taskSharePercent": 20,
+            "criticalTaskSharePercent": 30
+          },
+          "taskExpensiveSteps": 8,
+          "context": {
+            "autoCompact": true,
+            "compactAfterTokens": 100000,
+            "compactShare": 0.55,
+            "minStepsBetweenCompactions": 8,
+            "maxToolOutputChars": 20000,
+            "maxRepeatedToolCalls": 2
+          }
+        }
       }
     }
   ],
