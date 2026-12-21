@@ -203,7 +203,8 @@ export function candidates(task, { freeOnly = false, implementer = [], googleFre
     ["complex", "review", "debug", "visual", "multimodal"].includes(task) ? [m.solMedium] : [m.luna];
   // A promotion does not make a model a suitable starting point for high-stakes work.
   const goModels = goRoutes[task] ?? [];
-  const chain = freeOnly ? [...free, ...google] : task === "critical" ? [...google, ...goModels, ...direct, ...free] :
+  const chain = freeOnly ? (goFirst.has(task) ? [...google, ...free] : [...free, ...google]) :
+    task === "critical" ? [...google, ...goModels, ...direct, ...free] :
     goFirst.has(task) ? [...google, ...goModels, ...free, ...direct] : [...free, ...google, ...goModels, ...direct];
   const families = new Set(implementer.map(family));
   return task === "review" ? chain.filter((ref) => !families.has(family(ref))) : chain;
