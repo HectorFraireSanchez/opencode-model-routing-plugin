@@ -1,4 +1,4 @@
-name: Tests
+name: Checks
 
 on:
   push:
@@ -14,12 +14,26 @@ jobs:
     strategy:
       matrix:
         node-version: [22, 24]
-    defaults:
-      run:
-        working-directory: adaptive-routing
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      - run: npm test
+      - name: Test
+        run: npm test
+      - name: Quality checks
+        env:
+          CHECK_BASE: origin/main
+        run: npm run check:full
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

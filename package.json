@@ -1,0 +1,15 @@
+{
+  "name": "opencode-model-routing-plugin-repo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "npm --prefix adaptive-routing test",
+    "check:fast": "node scripts/floor-guard.mjs && node scripts/check-secrets.mjs",
+    "check:task": "npm run check:fast && node scripts/check-coverage.mjs",
+    "check:full": "npm run check:task"
+  }
+}
