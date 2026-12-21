@@ -40,7 +40,7 @@ Source spec: SPEC.md
   - Acceptance: automatic Google selection and fallback across a task; manual/pin preserved; no secrets logged.
   - Verify: `node --test adaptive.test.mjs checkpoint.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/index.js`, `adaptive-routing/adaptive.test.mjs`
-- [ ] Task 6: Extend routing status/usage output and audit metadata
+- [x] Task 6: Extend routing status/usage output and audit metadata
   - Acceptance: status/usage report Google state, daily caps, resets, remaining, attestation; logs redacted.
   - Verify: `node --test adaptive.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/index.js`, `adaptive-routing/adaptive.test.mjs`

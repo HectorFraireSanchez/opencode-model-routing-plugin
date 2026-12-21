@@ -772,7 +772,8 @@ export default {
         const status = await stored(sessionID);
         const eligible = unbox(await ctx.model.list()).filter((model) => permitted(model, settings)).map(modelKey);
         const meters = taskMeterSummary(ledger, Date.now(), budget, { sessionID, taskStartedAt: status.taskStartedAt });
-        const meterLine = `Usage: Go ${meters.go.percent}% (${meters.go.source}), ChatGPT ${meters.chatgpt.percent === null ? "unknown" : `${meters.chatgpt.percent}%`} (${meters.chatgpt.source}); task Go ${meters.go.taskPercent}%.`;
+        const googleStatus = budget.googleFree.enabled ? "enabled" : "disabled";
+        const meterLine = `Usage: Go ${meters.go.percent}% (${meters.go.source}), ChatGPT ${meters.chatgpt.percent === null ? "unknown" : `${meters.chatgpt.percent}%`} (${meters.chatgpt.source}); Google Free: ${googleStatus} (${meters.google.reason}${meters.google.remaining !== undefined ? `, ${meters.google.remaining}/${meters.google.limit} left` : ""}); task Go ${meters.go.taskPercent}%.`;
         const verdict = option === "models" ? `Eligible in ${settings.profile}: ${eligible.join(", ") || "none"}.` :
           option === "usage" ? formatUsage(ledger, Date.now(), budget) :
           profiles.has(option) || ["status", "pin"].includes(option)

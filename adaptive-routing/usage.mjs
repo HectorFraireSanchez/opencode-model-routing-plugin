@@ -842,9 +842,15 @@ export function formatUsage(ledger, now, budget) {
     const perSuccess = stats.passed > 0 && spent > 0 ? `, ${round(spent / stats.passed, 3)} allowance/success` : "";
     return `${model} ${stats.passed}/${stats.tasks} tasks${perSuccess}`;
   });
+  const google = poolState(ledger, "google-free", now, budget, {});
+  const googleDetails = Object.entries(budget.googleFree.requestLimits).map(([model, limit]) => {
+    const state = poolState(ledger, "google-free", now, budget, { ref: model });
+    return `${model} ${state.count}/${limit} (${state.reason})`;
+  }).join(", ");
   return [
     `Go: ${fmt(go)}${go.taskPercent ? `; task ${round(go.taskPercent)}%` : ""}${ledger.paidOverage?.go ? "; balance overage observed" : ""}`,
     `ChatGPT: ${fmt(chatgpt)}`,
+    `Google Free: ${google.reason}${googleDetails ? `; ${googleDetails}` : ""}`,
     `Allowance rates: ${rates.join("; ") || "not observed yet (catalog estimates in use)"}`,
     `Outcomes: ${outcomes.join("; ") || "none recorded yet"}`,
   ].join("\n");

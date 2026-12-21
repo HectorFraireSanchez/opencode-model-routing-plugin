@@ -15,6 +15,7 @@ async function fixture(t, refs, { budget, googleFree, googleConnection = { type:
   if (initialLedger) storage.set("usage/ledger-v1", structuredClone(initialLedger));
   const hooks = new Map();
   const recorded = [];
+  const synthetic = [];
   const compactCalls = [];
   const defaultModel = configured ?? modelRef(base(models.deepHigh));
   const info = { model: current ? modelRef(current) : defaultModel };
@@ -68,7 +69,7 @@ async function fixture(t, refs, { budget, googleFree, googleConnection = { type:
       context: async () => [{ type: "user", text: "fixture prompt" }, ...recorded],
       list: async () => ({ data: [] }),
       switchModel,
-      synthetic: async ({ text }) => text,
+      synthetic: async ({ text }) => { synthetic.push(text); return text; },
       compact: async ({ sessionID }) => {
         compactCalls.push(sessionID);
         if (compact) await compact(sessionID);
@@ -93,7 +94,7 @@ async function fixture(t, refs, { budget, googleFree, googleConnection = { type:
     admit: (text) => call("prompt", { prompt: { text } }),
     mark: (outcome, extra = {}) => checkpoint({ outcome, ...extra }, { sessionID: "fixture" }),
     command: (text) => routeCommand({ sessionID: "fixture", prompt: { text } }),
-    compactCalls, log: () => readFile(join(directory, "routing.jsonl"), "utf8"),
+    compactCalls, synthetic, log: () => readFile(join(directory, "routing.jsonl"), "utf8"),
     ledger: () => storage.get("usage/ledger-v1"),
   };
 }
@@ -325,6 +326,7 @@ test("audit logs record route factors, cache behavior and usage without prompts 
   assert.equal(route.reasoning, "low");
   assert.equal(typeof route.estimate, "number");
   assert.ok(route.budget.go && route.budget.chatgpt);
+  assert.ok(route.budget.google);
   assert.ok(Array.isArray(route.skipped));
   const execution = records.find((event) => event.event === "execution");
   assert.equal(execution.reasoning, "medium");
@@ -370,4 +372,23 @@ test("Google Free requires both a future attestation and the expected active con
       connection: "fixture-google" }, googleConnection: null });
   await missing.admit("Implement a parser");
   assert.equal(missing.selected(), models.qwen);
+});
+
+test("Google status and usage expose daily capacity without logging repository content", async (t) => {
+  const { admit, command, emit, synthetic, tick } = await fixture(t,
+    [models.google38, models.qwen, models.deepHigh],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" }, budget: { googleFree: { requestLimits: { "google/gemini-3.8-flash": 15 } } } });
+  await admit("Implement parser containing PRIVATE_REPO_MARKER");
+  for (let i = 0; i < 3; i++) {
+    emit("session.step.started", { assistantMessageID: `gs${i}`, agent: "build", model: modelRef(models.google38), started: i });
+    emit("session.step.ended", { assistantMessageID: `gs${i}`, finish: "tool-calls", tokens: { input: 100, output: 10 } });
+    await tick(2);
+  }
+  await command("status");
+  await command("usage");
+  const reports = synthetic.join("\n");
+  assert.match(reports, /Google Free: enabled/);
+  assert.match(reports, /google\/gemini-3\.8-flash 3\/15/);
+  assert.ok(!reports.includes("PRIVATE_REPO_MARKER"));
 });
