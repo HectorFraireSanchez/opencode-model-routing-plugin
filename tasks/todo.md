@@ -20,7 +20,7 @@ Source spec: SPEC.md
 
 ## Phase 2: Capacity accounting
 
-- [ ] Task 3: Add Google Free defaults, request windows, and budget scoring
+- [x] Task 3: Add Google Free defaults, request windows, and budget scoring
   - Acceptance: `google-free` pool, Pacific daily caps, task shares, cooldowns, soft/hard decisions, usage reporting.
   - Verify: `node --test usage.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/usage.mjs`, `adaptive-routing/usage.test.mjs`

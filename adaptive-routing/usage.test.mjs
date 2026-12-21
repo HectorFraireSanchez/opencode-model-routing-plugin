@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   applyAuthoritativeLimits, catalogRate, compactThreshold, emptyLedger, extractUsageFromBody, fallbackOrder,
-  formatUsage, freeModelState, learnedRate, normalizeBudget, parseCodexHeaders, parseGoUsagePayload, poolState,
+  formatUsage, freeModelState, learnedRate, normalizeBudget, parseCodexHeaders, parseGoUsagePayload, poolOf, poolState,
   recordAllowance, recordMeter, recordOutcome, recordStep, selectRoute, shouldCompact, trimToolResult,
   truncateText,
 } from "./usage.mjs";
@@ -30,6 +30,51 @@ test("ledger normalizes config and computes Go rolling, weekly, monthly, task an
   assert.equal(rolling.windows.rolling.percent, 10);
   assert.equal(learnedRate(ledger, models.goDeepHigh), 2);
   assert.equal(learnedRate(ledger, models.qwen), 0.5);
+});
+
+test("Google Free pool tracks configured caps, Pacific daily resets, task share, and attestation", () => {
+  const now = Date.parse("2026-12-20T12:00:00-08:00");
+  const budget = normalizeBudget({ googleFree: { enabled: true, attestationUntil: now + 3 * 86400000 } });
+  assert.equal(poolOf(models.google38), "google-free");
+  assert.equal(budget.googleFree.requestLimits["google/gemini-3.8-flash"], 15);
+  const ledger = emptyLedger();
+  for (let i = 0; i < 8; i++) recordStep(ledger, { at: now - 1000 - i, sessionID: "s1", model: models.google38,
+    task: "engineering", tokens: { input: 100, output: 10 }, cost: 0 });
+  const used = poolState(ledger, "google-free", now, budget, { sessionID: "s1", taskStartedAt: now - 10000, ref: models.google38 });
+  assert.equal(used.count, 8);
+  assert.equal(used.limit, 15);
+  assert.equal(used.percent, 53.333333333333336);
+  assert.equal(used.blocked, true);
+  assert.equal(used.reason, "task-share-cap");
+  const reset = new Date(used.windows.daily.resetsAt);
+  const pacificNoon = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric" })
+    .format(reset);
+  assert.equal(reset.getUTCDay(), now < reset ? 1 : reset.getUTCDay());
+  assert.notEqual(pacificNoon, "12");
+  for (let i = 0; i < 8; i++) recordStep(ledger, { at: used.windows.daily.resetsAt + i, sessionID: "s2",
+    model: models.google38, task: "engineering", tokens: { input: 100, output: 10 } });
+  const fresh = poolState(ledger, "google-free", used.windows.daily.resetsAt + 1000, budget, {
+    sessionID: "s1", taskStartedAt: now - 10000, ref: models.google38 });
+  assert.equal(fresh.count, 8);
+  assert.equal(fresh.blocked, false);
+  assert.equal(fresh.reason, "ok");
+  const soft = poolState(ledger, "google-free", used.windows.daily.resetsAt + 2000, budget, {
+    sessionID: "s2", taskStartedAt: used.windows.daily.resetsAt, ref: models.google38 });
+  assert.equal(soft.count, 8);
+  assert.equal(soft.blocked, true);
+  assert.equal(soft.reason, "task-share-cap");
+  const hard = emptyLedger();
+  for (let i = 0; i < 15; i++) recordStep(hard, { at: now - 1000 + i, sessionID: "s3", model: models.googleHydrogen,
+    task: "critical", tokens: { input: 100, output: 10 } });
+  const hardState = poolState(hard, "google-free", now, budget, { sessionID: "s3", taskStartedAt: now + 1,
+    ref: models.googleHydrogen, critical: true });
+  assert.equal(hardState.count, 15);
+  assert.equal(hardState.blocked, true);
+  assert.equal(hardState.reason, "window-limited");
+  const expired = poolState(ledger, "google-free", now, normalizeBudget({ googleFree: { enabled: true,
+    attestationUntil: now - 1 } }), { sessionID: "s1", taskStartedAt: now, ref: models.google38 });
+  assert.equal(expired.blocked, true);
+  assert.equal(expired.reason, "attestation-expired");
 });
 
 test("authoritative meters override local estimates and support rate-limited windows", () => {

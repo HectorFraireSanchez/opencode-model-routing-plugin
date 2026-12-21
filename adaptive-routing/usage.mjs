@@ -29,6 +29,23 @@ export const DEFAULT_BUDGET = Object.freeze({
     // Optional per-model rolling request limits, e.g. { "opencode/model": 40 }.
     requestLimits: {},
   },
+  googleFree: {
+    enabled: false,
+    attestationUntil: 0,
+    expectedCredential: "",
+    activeCredential: "",
+    softPercent: 70,
+    hardPercent: 100,
+    taskSharePercent: 50,
+    requestLimits: {
+      "google/gemini-helium": 5,
+      "google/gemini-4-hydrogen": 10,
+      "google/gemini-3.8-flash": 15,
+      "google/gemini-3.6-flash": 15,
+      "google/gemini-3.5-flash-lite": 100,
+      "google/gemini-3.1-flash-lite": 100,
+    },
+  },
   score: {
     rankWeight: 1,
     costWeight: 40,
@@ -66,6 +83,7 @@ export function normalizeBudget(options = {}) {
   const go = { ...d.go, ...(input.go ?? {}) };
   const chatgpt = { ...d.chatgpt, ...(input.chatgpt ?? {}) };
   const free = { ...d.free, ...(input.free ?? {}) };
+  const googleFree = { ...d.googleFree, ...(input.googleFree ?? {}) };
   const score = { ...d.score, ...(input.score ?? {}) };
   const context = { ...d.context, ...(input.context ?? {}) };
   return {
@@ -88,6 +106,17 @@ export function normalizeBudget(options = {}) {
     free: {
       softPercent: percent(free.softPercent, d.free.softPercent),
       requestLimits: free.requestLimits && typeof free.requestLimits === "object" ? { ...free.requestLimits } : {},
+    },
+    googleFree: {
+      enabled: googleFree.enabled === true,
+      attestationUntil: finite(googleFree.attestationUntil) ? googleFree.attestationUntil
+        : (typeof googleFree.attestationUntil === "string" ? Date.parse(googleFree.attestationUntil) || 0 : 0),
+      expectedCredential: typeof googleFree.expectedCredential === "string" ? googleFree.expectedCredential : "",
+      activeCredential: typeof googleFree.activeCredential === "string" ? googleFree.activeCredential : "",
+      softPercent: percent(googleFree.softPercent, d.googleFree.softPercent),
+      hardPercent: percent(googleFree.hardPercent, d.googleFree.hardPercent),
+      taskSharePercent: percent(googleFree.taskSharePercent, d.googleFree.taskSharePercent),
+      requestLimits: { ...d.googleFree.requestLimits, ...(googleFree.requestLimits ?? {}) },
     },
     score: {
       rankWeight: positive(score.rankWeight, d.score.rankWeight),
@@ -113,6 +142,7 @@ export function normalizeBudget(options = {}) {
 export function poolOf(ref = "") {
   if (ref.startsWith("openai/")) return "chatgpt";
   if (ref.startsWith("opencode-go/")) return "go";
+  if (ref.startsWith("google/")) return "google-free";
   return "free";
 }
 
@@ -259,6 +289,37 @@ export function catalogRate(model) {
   return value > 0 ? value : undefined;
 }
 
+const pacificParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
+});
+const pacificOffsetParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles", timeZoneName: "shortOffset",
+});
+
+function pacificOffsetSeconds(ms) {
+  const label = pacificOffsetParts.formatToParts(new Date(ms)).find((part) => part.type === "timeZoneName")?.value ?? "";
+  if (label === "UTC") return 0;
+  const match = /^GMT([+-])(\d{1,2})(?::(\d{2}))?$/.exec(label);
+  if (!match) return 0;
+  const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0);
+  return match[1] === "+" ? minutes * 60 : -minutes * 60;
+}
+
+function pacificDayBounds(now) {
+  const parts = pacificParts.formatToParts(new Date(now));
+  const value = (type) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+  const year = value("year");
+  const month = value("month") - 1;
+  const day = value("day");
+  let start = Date.UTC(year, month, day);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const next = Date.UTC(year, month, day) - pacificOffsetSeconds(start) * 1000;
+    if (next === start) break;
+    start = next;
+  }
+  return { start, end: start + DAY };
+}
+
 function mondayUtc(now) {
   const date = new Date(now);
   const offset = (date.getUTCDay() + 6) % 7;
@@ -342,6 +403,61 @@ export function taskWindowSpend(ledger, pool, sessionID, since, window, now) {
   return { percent: 0, tokens: events.reduce((sum, event) => sum + (Number(event.tokensTotal) || 0), 0) };
 }
 
+function googleRequestCount(ledger, base, start, end) {
+  return ledger.events.filter((event) => event.kind === "step" && event.pool === "google-free" &&
+    baseRef(event.model) === base && finite(event.at) && event.at >= start && event.at < end).length;
+}
+
+function googleTaskCount(ledger, base, sessionID, start, since, end) {
+  if (!finite(since) || !sessionID) return 0;
+  const from = Math.max(start, since);
+  return ledger.events.filter((event) => event.kind === "step" && event.pool === "google-free" &&
+    event.sessionID === sessionID && baseRef(event.model) === base && finite(event.at) && event.at >= from &&
+    event.at < end).length;
+}
+
+function googlePoolState(ledger, now, budget, { ref, sessionID, taskStartedAt, critical }) {
+  const gate = budget.googleFree;
+  if (!gate.enabled) return { pool: "google-free", blocked: true, soft: false, reason: "google-disabled",
+    percent: 100, taskPercent: 0, count: 0, limit: 0, remaining: 0 };
+  if (!finite(gate.attestationUntil) || gate.attestationUntil <= now) {
+    return { pool: "google-free", blocked: true, soft: false, reason: "attestation-expired", percent: 100,
+      taskPercent: 0, count: 0, limit: 0, remaining: 0 };
+  }
+  const day = pacificDayBounds(now);
+  const models = Object.keys(gate.requestLimits).filter((model) => !ref || baseRef(ref) === model);
+  const details = models.map((model) => {
+    const limit = Math.max(0, Math.floor(gate.requestLimits[model]));
+    const count = googleRequestCount(ledger, model, day.start, day.end);
+    const taskCount = googleTaskCount(ledger, model, sessionID, day.start, taskStartedAt, day.end);
+    const percentValue = limit > 0 ? (count / limit) * 100 : 100;
+    const taskPercent = limit > 0 ? (taskCount / limit) * 100 : 0;
+    return { model, limit, count, remaining: Math.max(0, limit - count), taskCount, percent: percentValue, taskPercent };
+  });
+  const selected = details.find((entry) => entry.model === baseRef(ref));
+  const countValue = selected ?? details.reduce((worst, entry) => entry.percent > worst.percent ? entry : worst, details[0]);
+  const limit = countValue.limit;
+  const percentValue = countValue.percent;
+  const taskPercent = countValue.taskPercent;
+  const blocked = limit <= 0 || percentValue >= gate.hardPercent ||
+    taskPercent >= (critical ? Math.max(gate.taskSharePercent, 75) : gate.taskSharePercent);
+  return {
+    pool: "google-free",
+    blocked,
+    soft: percentValue >= gate.softPercent,
+    reason: limit <= 0 ? "google-model-disabled" : percentValue >= gate.hardPercent ? "window-limited" :
+      taskPercent >= (critical ? Math.max(gate.taskSharePercent, 75) : gate.taskSharePercent) ? "task-share-cap" :
+        percentValue >= gate.softPercent ? "soft-threshold" : "ok",
+    percent: percentValue,
+    taskPercent,
+    count: countValue.count,
+    limit,
+    remaining: countValue.remaining,
+    attestationUntil: gate.attestationUntil,
+    windows: { daily: { percent: percentValue, count: countValue.count, limit, resetsAt: day.end, source: "estimated-requests" } },
+  };
+}
+
 function taskGoAllowance(ledger, sessionID, since, now) {
   if (!finite(since)) return 0;
   return ledger.events.filter((event) => event.kind === "allowance" && event.sessionID === sessionID &&
@@ -349,7 +465,7 @@ function taskGoAllowance(ledger, sessionID, since, now) {
     .reduce((sum, event) => sum + (Number(event.allowance) || 0), 0);
 }
 
-export function poolState(ledger, pool, now, budget, { sessionID, taskStartedAt, critical = false } = {}) {
+export function poolState(ledger, pool, now, budget, { sessionID, taskStartedAt, critical = false, ref } = {}) {
   if (pool === "go") {
     if (ledger.paidOverage?.go) {
       return { pool, blocked: true, soft: false, reason: "paid-overage-observed", percent: 100, taskPercent: 100, source: "response-billing-source" };
@@ -404,6 +520,9 @@ export function poolState(ledger, pool, now, budget, { sessionID, taskStartedAt,
       percent: percentValue, taskPercent, windows,
     };
   }
+  if (pool === "google-free") {
+    return googlePoolState(ledger, now, budget, { ref, sessionID, taskStartedAt, critical });
+  }
   return { pool: "free", blocked: false, soft: false, reason: "ok", percent: 0, taskPercent: 0 };
 }
 
@@ -420,12 +539,19 @@ export function freeModelState(ledger, ref, now, budget) {
 export function taskMeterSummary(ledger, now, budget, { sessionID, taskStartedAt } = {}) {
   const go = poolState(ledger, "go", now, budget, { sessionID, taskStartedAt, critical: false });
   const chatgpt = poolState(ledger, "chatgpt", now, budget, { sessionID, taskStartedAt, critical: false });
+  const google = poolState(ledger, "google-free", now, budget, { sessionID, taskStartedAt });
   return {
     go: { percent: round(go.percent), taskPercent: round(go.taskPercent), reason: go.reason, source: go.windows ? Object.values(go.windows)[0]?.source ?? "local" : "local" },
     chatgpt: {
       percent: chatgpt.percent === null ? null : round(chatgpt.percent),
       taskPercent: round(chatgpt.taskPercent), reason: chatgpt.reason,
       source: chatgpt.windows ? Object.values(chatgpt.windows)[0]?.source ?? "unknown" : "unknown",
+    },
+    google: {
+      percent: round(google.percent), taskPercent: round(google.taskPercent), reason: google.reason,
+      count: google.count, remaining: google.remaining, limit: google.limit,
+      attestationUntil: google.attestationUntil ?? budget.googleFree.attestationUntil,
+      resetsAt: google.windows?.daily?.resetsAt,
     },
   };
 }
@@ -454,7 +580,9 @@ export function selectRoute(chain, {
       continue;
     }
     const pool = poolOf(ref);
-    if (cooldownActive(ledger, base, now) || cooldownActive(ledger, pool === "free" ? "opencode" : pool === "go" ? "opencode-go" : "openai", now)) {
+    const providerKey = pool === "free" ? "opencode" : pool === "go" ? "opencode-go" :
+      pool === "chatgpt" ? "openai" : "google";
+    if (cooldownActive(ledger, base, now) || cooldownActive(ledger, providerKey, now)) {
       skipped.push({ model: base, reason: "cooldown" });
       continue;
     }
@@ -465,7 +593,7 @@ export function selectRoute(chain, {
         continue;
       }
     }
-    const state = pools[pool] ??= poolState(ledger, pool, now, budget, { sessionID, taskStartedAt, critical });
+    const state = pools[pool === "google-free" ? base : pool] ??= poolState(ledger, pool, now, budget, { sessionID, taskStartedAt, critical, ref });
     if (state.blocked) {
       skipped.push({ model: base, reason: state.reason });
       continue;
@@ -483,7 +611,7 @@ export function selectRoute(chain, {
     const rate = learnedRate(ledger, ref) ?? catalogCost(ref);
     let costPoints = 0;
     let switchingPoints = 0;
-    if (pool !== "free" && finite(rate)) {
+    if (pool !== "free" && pool !== "google-free" && finite(rate)) {
       const estimatedUsd = (rate * contextTokens) / 1_000_000;
       const reference = pool === "go" ? budget.go.monthlyUsd : Math.max(1, budget.go.monthlyUsd);
       const pressure = state.percent === null || state.percent === undefined ? 1 : 1 + Math.pow(clamp(state.percent, 0, 100) / 100, 2) * budget.score.pressureWeight;
@@ -492,7 +620,7 @@ export function selectRoute(chain, {
       if (current && baseRef(current) !== base) {
         switchingPoints = (estimatedUsd / reference) * budget.score.switchCostWeight * pressure;
       }
-    } else if (pool === "free" && current && baseRef(current) !== base && promptTokens > 0) {
+    } else if ((pool === "free" || pool === "google-free") && current && baseRef(current) !== base && promptTokens > 0) {
       // Switching free routes loses prompt-cache reuse and costs a prefill; keep it cheap but non-zero.
       switchingPoints = 0.02 * (1 - Math.min(1, promptTokens / 200_000));
     }
@@ -511,18 +639,19 @@ export function selectRoute(chain, {
 export function fallbackOrder(chain, failedRef, status, { freeOnly = false } = {}) {
   const failedPool = poolOf(failedRef);
   const failedBase = baseRef(failedRef);
+  const noPaid = (ref) => ["free", "google-free"].includes(poolOf(ref));
   const remaining = chain.filter((ref) => baseRef(ref) !== failedBase);
-  if (failedPool !== "free" || freeOnly) {
+  if (failedPool !== "free" && failedPool !== "google-free") {
     if (status !== 429) return remaining;
     return [
       ...remaining.filter((ref) => poolOf(ref) !== poolOf(failedRef)),
       ...remaining.filter((ref) => poolOf(ref) === poolOf(failedRef)),
     ];
   }
-  // A free model 429 is model-specific. Try the remaining free models before
-  // touching a subscription pool, then other providers, then the same pool.
-  const free = remaining.filter((ref) => poolOf(ref) === "free");
-  const paid = remaining.filter((ref) => poolOf(ref) !== "free");
+  // A model-specific free-tier 429 is usually a request cap. Try all remaining
+  // free-tier pools before touching a subscription, then the same pool.
+  const free = remaining.filter(noPaid);
+  const paid = remaining.filter((ref) => !noPaid(ref));
   return [...free, ...paid];
 }
 
