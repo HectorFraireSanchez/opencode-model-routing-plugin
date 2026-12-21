@@ -17,7 +17,7 @@ const unavailable = (error) =>
   [401, 402, 403, 404, 408, 429, 500, 502, 503, 504].includes(error.status) ||
   /^provider\.(rate-limit|quota|overloaded|unavailable|timeout|transport|model-not-found)$/.test(error.type);
 const billingClass = (ref) => ref.startsWith("openai/") ? "chatgpt-subscription" :
-  ref.startsWith("opencode-go/") ? "opencode-go" : "opencode-free";
+  ref.startsWith("opencode-go/") ? "opencode-go" : ref.startsWith("google/") ? "google-free" : "opencode-free";
 // A free-model 429/5xx is usually model-specific. Provider-wide cooldowns are
 // reserved for authentication/billing failures, or for shared subscription pools.
 const providerWide = (provider, status, type) => [401, 402].includes(status) ||
@@ -52,7 +52,17 @@ function shellExitCode(result) {
 export default {
   id: "adaptive-model-routing",
   async setup(ctx) {
-    const budget = normalizeBudget(ctx.options.budget);
+    const rawGoogle = ctx.options.googleFree ?? {};
+    const budget = normalizeBudget({
+      ...ctx.options.budget,
+      googleFree: {
+        ...(ctx.options.budget?.googleFree ?? {}),
+        ...rawGoogle,
+        attestationUntil: Date.parse(rawGoogle.billingDisabledVerifiedUntil ?? rawGoogle.attestationUntil ??
+          ctx.options.budget?.googleFree?.attestationUntil ?? 0) || 0,
+        expectedCredential: rawGoogle.connection ?? ctx.options.budget?.googleFree?.expectedCredential ?? "",
+      },
+    });
     const active = new Map();
     const workingSteps = new Map();
     const executed = new Map();
@@ -123,10 +133,22 @@ export default {
     }
 
     async function policy() {
-      const [profile, openai] = await Promise.all([readProfile(), ctx.integration.connection.active("openai")]);
+      const [profile, openai, google] = await Promise.all([readProfile(),
+        ctx.integration.connection.active("openai"), ctx.integration.connection.active("google")]);
       const openaiOAuth = openai?.type === "credential" && openai.method === "oauth" &&
         openai.id === ctx.options.chatGPTCredential;
-      return { profile, openaiOAuth, freeOnly: profile === "free" };
+      const attestationUntil = budget.googleFree.attestationUntil;
+      const activeCredential = google?.type === "credential" && google.method === "key" ? google.id : "";
+      const googleFree = {
+        enabled: budget.googleFree.enabled && !!budget.googleFree.expectedCredential &&
+          activeCredential === budget.googleFree.expectedCredential &&
+          Number.isFinite(attestationUntil) && attestationUntil > Date.now(),
+        attestationUntil,
+        expectedCredential: budget.googleFree.expectedCredential,
+        activeCredential,
+      };
+      budget.googleFree = { ...budget.googleFree, ...googleFree };
+      return { profile, openaiOAuth, freeOnly: profile === "free", googleFree };
     }
 
     async function implementers(id, info) {
@@ -290,7 +312,8 @@ export default {
       const settings = await policy();
       const model = unbox(await ctx.model.list()).find((entry) =>
         entry.id === event.model.id && entry.providerID === event.model.providerID);
-      if (!model || !permitted(model, { ...settings, freeOnly: settings.freeOnly || event.kind !== "primary" })) {
+      if (!model || !permitted(model, { ...settings, freeOnly: settings.freeOnly || event.kind !== "primary",
+        googleFree: event.kind === "primary" ? settings.googleFree : undefined })) {
         log(event.sessionID, "blocked", { model: modelKey(event.model), reason: event.kind === "primary" ?
           "unapproved-model-or-connection" : "auxiliary-requires-free-model" });
         throw new Error("Routing: request requires an eligible model and connection; auxiliary inference requires a free model.");

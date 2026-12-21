@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import router from "./index.js";
 import { base, modelKey, modelRef, models } from "./policy.mjs";
-import { emptyLedger, recordMeter } from "./usage.mjs";
+import { emptyLedger, recordMeter, recordStep } from "./usage.mjs";
 
-async function fixture(t, refs, { budget, ledger: initialLedger, defaultModel: configured, current, limits,
-  compact } = {}) {
+async function fixture(t, refs, { budget, googleFree, googleConnection = { type: "credential", method: "key", id: "fixture-google" },
+  ledger: initialLedger, defaultModel: configured, current, limits, compact } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "routing-adaptive-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const storage = new Map();
@@ -22,8 +22,9 @@ async function fixture(t, refs, { budget, ledger: initialLedger, defaultModel: c
     const providerID = modelRef(base(ref)).providerID;
     return {
       ...modelRef(base(ref)), modelID: modelRef(ref).id, enabled: true, type: "chat", capabilities: { tools: true, input: ["text"] },
-      cost: ref.startsWith("openai/") ? [] : providerID === "opencode-go"
-        ? [{ input: 0.3, output: 1.2, cache: { read: 0.03, write: 0 } }]
+      cost: ref.startsWith("openai/") ? [] : ["opencode-go", "google"].includes(providerID)
+        ? [{ input: providerID === "google" ? 1.5 : 0.3, output: providerID === "google" ? 7.5 : 1.2,
+            cache: { read: providerID === "google" ? 0.15 : 0.03, write: 0 } }]
         : [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
       limit: { input: 200_000, context: 200_000 }, variants: Object.values(models)
         .filter((item) => base(item) === base(ref)).map((item) => ({ id: modelRef(item).variant })),
@@ -49,14 +50,16 @@ async function fixture(t, refs, { budget, ledger: initialLedger, defaultModel: c
     recorded.push({ type: "model-switched", id: `selection-${recorded.length}` });
   };
   const dispose = await router.setup({
-    options: { stateDirectory: directory, chatGPTCredential: "fixture-oauth", ...(budget ? { budget } : {}) },
+    options: { stateDirectory: directory, chatGPTCredential: "fixture-oauth",
+      ...(googleFree ? { googleFree } : {}), ...(budget ? { budget } : {}) },
     storage: {
       get: async (key) => storage.get(key),
       set: async (key, value) => storage.set(key, structuredClone(value)),
       remove: async (key) => storage.delete(key),
     },
     integration: { connection: { active: async (id) => id === "openai"
-      ? { type: "credential", method: "oauth", id: "fixture-oauth" } : undefined } },
+      ? { type: "credential", method: "oauth", id: "fixture-oauth" }
+      : id === "google" ? googleConnection ?? undefined : undefined } },
     experimental: limits ? { usage: { limits } } : {},
     model: { list: async () => ({ data: structuredClone(inventory) }), default: async () => structuredClone(defaultModel) },
     session: {
@@ -327,4 +330,44 @@ test("audit logs record route factors, cache behavior and usage without prompts 
   assert.equal(execution.reasoning, "medium");
   assert.equal(execution.cacheReadRatio, 0.891);
   assert.equal(execution.cost, 0.012);
+});
+
+test("Google Free models participate in task routing, free mode, caps, and auxiliary guards", async (t) => {
+  const attestationUntil = new Date(Date.now() + 86400000).toISOString();
+  const { admit, call, command, emit, selected, tick } = await fixture(t,
+    [models.google38, models.google35Lite, models.googleHydrogen, models.qwen, models.deepHigh],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: attestationUntil, connection: "fixture-google" },
+      budget: { googleFree: { requestLimits: { "google/gemini-3.8-flash": 5, "google/gemini-3.5-flash-lite": 100 } } } });
+  await admit("Implement a parser with tests");
+  assert.equal(selected(), models.google38);
+  for (let i = 0; i < 5; i++) {
+    emit("session.step.started", { assistantMessageID: `g${i}`, agent: "build", model: modelRef(models.google38), started: i });
+    emit("session.step.ended", { assistantMessageID: `g${i}`, finish: "tool-calls", tokens: { input: 100, output: 10 } });
+    await tick(2);
+  }
+  await admit("Continue implementing a parser with tests");
+  assert.equal(selected(), models.qwen, "daily task cap moves the next task to the next authorized lane");
+
+  await command("free");
+  await admit("Design the authentication and authorization architecture");
+  assert.equal(selected(), models.googleHydrogen, "free mode includes verified Google Free capacity");
+
+  await command("auto");
+  await admit("Fix the typo in README.md");
+  assert.equal(selected(), models.deepLow ?? models.google35Lite, "routine work still starts with an OpenCode free model");
+  await assert.rejects(call("model.request", { model: modelRef(models.google38), kind: "compaction" }), /auxiliary/);
+});
+
+test("Google Free requires both a future attestation and the expected active connection", async (t) => {
+  const expired = await fixture(t, [models.google38, models.qwen], {
+    googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() - 1000).toISOString(),
+      connection: "fixture-google" } });
+  await expired.admit("Implement a parser");
+  assert.equal(expired.selected(), models.qwen);
+
+  const missing = await fixture(t, [models.google38, models.qwen], {
+    googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" }, googleConnection: null });
+  await missing.admit("Implement a parser");
+  assert.equal(missing.selected(), models.qwen);
 });

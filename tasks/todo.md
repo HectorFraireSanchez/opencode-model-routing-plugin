@@ -36,7 +36,7 @@ Source spec: SPEC.md
 
 ## Phase 3: Plugin runtime and observability
 
-- [ ] Task 5: Wire Google settings, connection checks, cooldowns, and request accounting into `index.js`
+- [x] Task 5: Wire Google settings, connection checks, cooldowns, and request accounting into `index.js`
   - Acceptance: automatic Google selection and fallback across a task; manual/pin preserved; no secrets logged.
   - Verify: `node --test adaptive.test.mjs checkpoint.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/index.js`, `adaptive-routing/adaptive.test.mjs`
