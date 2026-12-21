@@ -56,7 +56,7 @@ Source spec: SPEC.md
   - Acceptance: all behavior and safety caveats documented; version 2.2.0.
   - Verify: `npm run check:full`
   - Files: `README.md`, `SECURITY.md`, `examples/opencode.json`, `examples/AGENTS.md`, `adaptive-routing/package.json`
-- [ ] Task 8: Deploy the tested plugin globally
+- [x] Task 8: Deploy the tested plugin globally
   - Acceptance: backup, copy, checksum/version parity.
   - Verify: compare repo/global files and plugin version.
   - Files: global adaptive-routing directory
