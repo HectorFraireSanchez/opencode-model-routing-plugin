@@ -60,7 +60,8 @@ async function fixture(t, refs, { budget, googleFree, googleConnection = { type:
     },
     integration: { connection: { active: async (id) => id === "openai"
       ? { type: "credential", method: "oauth", id: "fixture-oauth" }
-      : id === "google" ? googleConnection ?? undefined : undefined } },
+      : id === "google" ? (typeof googleConnection === "function" ? googleConnection() : googleConnection) ?? undefined
+        : undefined } },
     experimental: limits ? { usage: { limits } } : {},
     model: { list: async () => ({ data: structuredClone(inventory) }), default: async () => structuredClone(defaultModel) },
     session: {
@@ -374,8 +375,127 @@ test("Google Free requires both a future attestation and the expected active con
   assert.equal(missing.selected(), models.qwen);
 });
 
+test("free profile reroutes when a Google model reaches its task cap mid-task", async (t) => {
+  const { admit, call, command, emit, selected, tick } = await fixture(t,
+    [models.google38, models.hyFree],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" },
+      budget: { googleFree: { requestLimits: { "google/gemini-3.8-flash": 5 } } } });
+  await command("free");
+  await admit("Implement a parser with tests");
+  assert.equal(selected(), models.google38);
+  for (let i = 0; i < 5; i++) {
+    emit("session.step.started", { assistantMessageID: `fg${i}`, agent: "build", model: modelRef(models.google38), started: i });
+    emit("session.step.ended", { assistantMessageID: `fg${i}`, finish: "tool-calls", tokens: { input: 10, output: 1 } });
+    await tick(2);
+  }
+  await call("experimental.step", { first: false, messages: [] });
+  assert.equal(selected(), models.hyFree, "free profile still applies Google pool caps between steps");
+});
+
+test("Google 429 respects Retry-After and falls back to an authorized non-Google route", async (t) => {
+  const { admit, call, tick, selected, ledger } = await fixture(t,
+    [models.google38, models.qwen],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" } });
+  await admit("Implement a parser");
+  assert.equal(selected(), models.google38);
+  const response = new Response("{}", { status: 429, headers: { "retry-after": "30" } });
+  await call("http.response", { model: modelRef(models.google38), kind: "primary", response });
+  await tick(10);
+  const stored = await ledger();
+  assert.ok(stored.cooldowns.google);
+  assert.ok(stored.cooldowns.google.until > Date.now());
+  const retryEvent = { sessionID: "fixture", model: modelRef(models.google38),
+    error: { status: 429, type: "provider.rate-limit" }, attempt: 2 };
+  await call("retry", retryEvent);
+  assert.equal(retryEvent.decision.retry, true);
+  assert.equal(selected(), models.qwen);
+});
+
+test("Google task-share cap reroutes before the daily hard limit", async (t) => {
+  const { admit, call, emit, selected, tick, log } = await fixture(t,
+    [models.google38, models.qwen],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" },
+      budget: { googleFree: { taskSharePercent: 5, requestLimits: { "google/gemini-3.8-flash": 100 } } } });
+  await admit("Implement a parser");
+  assert.equal(selected(), models.google38);
+  for (let i = 0; i < 6; i++) {
+    emit("session.step.started", { assistantMessageID: `ts${i}`, agent: "build", model: modelRef(models.google38), started: i });
+    emit("session.step.ended", { assistantMessageID: `ts${i}`, finish: "tool-calls", tokens: { input: 10, output: 1 } });
+    await tick(2);
+  }
+  await call("experimental.step", { first: false, messages: [] });
+  assert.equal(selected(), models.qwen);
+  const records = (await log()).trim().split("\n").map(JSON.parse);
+  assert.ok(records.some((event) => event.event === "auto-reroute" && event.skipReason === "task-share-cap"));
+});
+
+test("a pinned Google selection survives cap pressure and stays eligible for primary requests", async (t) => {
+  const { admit, call, command, emit, selected, tick } = await fixture(t,
+    [models.google38, models.qwen],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" },
+      budget: { googleFree: { taskSharePercent: 1, requestLimits: { "google/gemini-3.8-flash": 100 } } } });
+  await admit("Implement a parser");
+  await command("pin");
+  for (let i = 0; i < 3; i++) {
+    emit("session.step.started", { assistantMessageID: `pin${i}`, agent: "build", model: modelRef(models.google38), started: i });
+    emit("session.step.ended", { assistantMessageID: `pin${i}`, finish: "tool-calls", tokens: { input: 10, output: 1 } });
+    await tick(2);
+  }
+  await call("experimental.step", { first: false, messages: [] });
+  assert.equal(selected(), models.google38, "manual pin supersedes automatic budget switching");
+  await call("model.request", { model: modelRef(models.google38), kind: "primary" });
+});
+
+test("free profile rejects paid providers while allowing verified Google Free", async (t) => {
+  const { admit, call, command, selected } = await fixture(t,
+    [models.google38, models.luna],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" } });
+  await command("free");
+  await admit("Implement a parser");
+  assert.equal(selected(), models.google38);
+  await assert.rejects(call("model.request", { model: modelRef(models.luna), kind: "primary" }), /eligible/);
+  await call("model.request", { model: modelRef(models.google38), kind: "primary" });
+});
+
+test("Google request guard evaluates the requested model's cap, not the pool's worst model", async (t) => {
+  const { admit, call, emit, tick, ledger, selected } = await fixture(t, [models.google35Lite, models.qwen], {
+    googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" },
+    budget: { googleFree: { requestLimits: { "google/gemini-3.8-flash": 5, "google/gemini-3.5-flash-lite": 100 } } },
+  });
+  await admit("Fix a typo in README.md");
+  assert.equal((await selected()), models.google35Lite);
+  for (let i = 0; i < 5; i++) {
+    emit("session.step.started", { assistantMessageID: `gc${i}`, agent: "build", model: modelRef(models.google38), started: i });
+    emit("session.step.ended", { assistantMessageID: `gc${i}`, finish: "tool-calls", tokens: { input: 10, output: 1 } });
+    await tick(2);
+  }
+  assert.equal((await ledger()).events.filter((event) => event.kind === "step" && event.model === base(models.google38)).length, 5);
+  await call("model.request", { model: modelRef(models.google35Lite), kind: "primary" });
+});
+
+test("Google lane recovers when the expected connection returns", async (t) => {
+  let activeGoogle = { type: "credential", method: "key", id: "wrong-google" };
+  const { admit, selected, command, synthetic } = await fixture(t,
+    [models.google38, models.qwen],
+    { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
+      connection: "fixture-google" }, googleConnection: () => activeGoogle });
+  await admit("Implement a parser");
+  assert.equal(selected(), models.qwen, "mismatched connection disables the lane");
+  activeGoogle = { type: "credential", method: "key", id: "fixture-google" };
+  await admit("Implement another parser");
+  assert.equal(selected(), models.google38, "restored connection re-enables the lane");
+  await command("status");
+  assert.match(synthetic.join("\n"), /Google Free: enabled/);
+});
+
 test("Google status and usage expose daily capacity without logging repository content", async (t) => {
-  const { admit, command, emit, synthetic, tick } = await fixture(t,
+  const { admit, command, emit, synthetic, tick, log } = await fixture(t,
     [models.google38, models.qwen, models.deepHigh],
     { googleFree: { enabled: true, billingDisabledVerifiedUntil: new Date(Date.now() + 86400000).toISOString(),
       connection: "fixture-google" }, budget: { googleFree: { requestLimits: { "google/gemini-3.8-flash": 15 } } } });
@@ -390,5 +510,12 @@ test("Google status and usage expose daily capacity without logging repository c
   const reports = synthetic.join("\n");
   assert.match(reports, /Google Free: enabled/);
   assert.match(reports, /google\/gemini-3\.8-flash 3\/15/);
+  assert.match(reports, /12 left/);
+  assert.match(reports, /resets /);
+  assert.match(reports, /attestation /);
   assert.ok(!reports.includes("PRIVATE_REPO_MARKER"));
+  const audit = await log();
+  assert.ok(!audit.includes("PRIVATE_REPO_MARKER"));
+  const route = audit.trim().split("\n").map(JSON.parse).find((event) => event.event === "route");
+  assert.equal(route.billing, "google-free");
 });

@@ -122,7 +122,7 @@ Only six verified models are eligible:
 | `google/gemini-3.5-flash-lite#low` | 100 | Routine, exploration, overflow |
 | `google/gemini-3.1-flash-lite#low` | 100 | Last-resort low-cost work |
 
-Carbon, Neon, Pro, Deep Research, `*-latest` aliases, image/video generation, and all other Google models remain ineligible. The exact Interactions endpoint is allowlisted; query-string API keys and other paths are rejected.
+Carbon, Neon, Pro, Deep Research, `*-latest` aliases, image/video generation, and all other Google models remain ineligible. The exact Interactions endpoint is allowlisted; query-string API keys and other paths are rejected. `googleFree.requestLimits` keys are model bases without reasoning variants (for example, `google/gemini-3.8-flash`, not `google/gemini-3.8-flash#medium`). Critical tasks may use up to 75% of a model's daily cap before task-share fallback; ordinary tasks use `googleFree.taskSharePercent`.
 
 `/routing free` means **no paid usage**: OpenCode Free plus eligible Google Free, but not Go or ChatGPT. Google is not used for auxiliary compaction/summary/title requests. The billing attestation expires automatically; renew it only after rechecking that the Google project has no billing enabled.
 

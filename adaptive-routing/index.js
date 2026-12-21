@@ -53,16 +53,20 @@ export default {
   id: "adaptive-model-routing",
   async setup(ctx) {
     const rawGoogle = ctx.options.googleFree ?? {};
-    const budget = normalizeBudget({
+    const rawAttestation = rawGoogle.attestationUntil ?? rawGoogle.billingDisabledVerifiedUntil ??
+      ctx.options.budget?.googleFree?.attestationUntil ?? 0;
+    const attestationUntil = typeof rawAttestation === "number"
+      ? (Number.isFinite(rawAttestation) ? rawAttestation : 0) : Date.parse(rawAttestation) || 0;
+    const configuredBudget = normalizeBudget({
       ...ctx.options.budget,
       googleFree: {
         ...(ctx.options.budget?.googleFree ?? {}),
         ...rawGoogle,
-        attestationUntil: Date.parse(rawGoogle.billingDisabledVerifiedUntil ?? rawGoogle.attestationUntil ??
-          ctx.options.budget?.googleFree?.attestationUntil ?? 0) || 0,
+        attestationUntil,
         expectedCredential: rawGoogle.connection ?? ctx.options.budget?.googleFree?.expectedCredential ?? "",
       },
     });
+    let budget = configuredBudget;
     const active = new Map();
     const workingSteps = new Map();
     const executed = new Map();
@@ -137,17 +141,17 @@ export default {
         ctx.integration.connection.active("openai"), ctx.integration.connection.active("google")]);
       const openaiOAuth = openai?.type === "credential" && openai.method === "oauth" &&
         openai.id === ctx.options.chatGPTCredential;
-      const attestationUntil = budget.googleFree.attestationUntil;
+      const attestationUntil = configuredBudget.googleFree.attestationUntil;
       const activeCredential = google?.type === "credential" && google.method === "key" ? google.id : "";
       const googleFree = {
-        enabled: budget.googleFree.enabled && !!budget.googleFree.expectedCredential &&
-          activeCredential === budget.googleFree.expectedCredential &&
+        enabled: configuredBudget.googleFree.enabled && !!configuredBudget.googleFree.expectedCredential &&
+          activeCredential === configuredBudget.googleFree.expectedCredential &&
           Number.isFinite(attestationUntil) && attestationUntil > Date.now(),
         attestationUntil,
-        expectedCredential: budget.googleFree.expectedCredential,
+        expectedCredential: configuredBudget.googleFree.expectedCredential,
         activeCredential,
       };
-      budget.googleFree = { ...budget.googleFree, ...googleFree };
+      budget = { ...configuredBudget, googleFree: { ...configuredBudget.googleFree, ...googleFree } };
       return { profile, openaiOAuth, freeOnly: profile === "free", googleFree };
     }
 
@@ -318,7 +322,7 @@ export default {
           "unapproved-model-or-connection" : "auxiliary-requires-free-model" });
         throw new Error("Routing: request requires an eligible model and connection; auxiliary inference requires a free model.");
       }
-      if (event.kind === "primary" && settings.profile === "auto") {
+      if (event.kind === "primary" && (settings.profile === "auto" || settings.profile === "free")) {
         const state = active.get(event.sessionID);
         if (state && !state.pinned && base(modelKey(event.model)) === base(state.applied)) {
           await loadLedger();
@@ -326,6 +330,7 @@ export default {
           if (pool !== "free") {
             const guard = poolState(ledger, pool, Date.now(), budget, {
               sessionID: event.sessionID, taskStartedAt: state.taskStartedAt, critical: state.task === "critical",
+              ref: modelKey(event.model),
             });
             if (guard.blocked) {
               log(event.sessionID, "blocked", { task: state.task, model: modelKey(event.model),
@@ -604,7 +609,7 @@ export default {
       const state = active.get(id);
       if (!state || state.pinned || state.completed) return;
       const settings = await policy();
-      if (settings.profile === "manual" || settings.profile === "free" || state.profile === "free") return;
+      if (settings.profile === "manual") return;
       if (workingSteps.get(id)?.toolStarted) return;
       const info = await session(id);
       if (modelOf(info) !== state.applied ||
@@ -773,7 +778,7 @@ export default {
         const eligible = unbox(await ctx.model.list()).filter((model) => permitted(model, settings)).map(modelKey);
         const meters = taskMeterSummary(ledger, Date.now(), budget, { sessionID, taskStartedAt: status.taskStartedAt });
         const googleStatus = budget.googleFree.enabled ? "enabled" : "disabled";
-        const meterLine = `Usage: Go ${meters.go.percent}% (${meters.go.source}), ChatGPT ${meters.chatgpt.percent === null ? "unknown" : `${meters.chatgpt.percent}%`} (${meters.chatgpt.source}); Google Free: ${googleStatus} (${meters.google.reason}${meters.google.remaining !== undefined ? `, ${meters.google.remaining}/${meters.google.limit} left` : ""}); task Go ${meters.go.taskPercent}%.`;
+        const meterLine = `Usage: Go ${meters.go.percent}% (${meters.go.source}), ChatGPT ${meters.chatgpt.percent === null ? "unknown" : `${meters.chatgpt.percent}%`} (${meters.chatgpt.source}); Google Free: ${googleStatus} (${meters.google.reason}${budget.googleFree.enabled && meters.google.limit > 0 ? `, ${meters.google.remaining}/${meters.google.limit} left` : ""}); task Go ${meters.go.taskPercent}%.`;
         const verdict = option === "models" ? `Eligible in ${settings.profile}: ${eligible.join(", ") || "none"}.` :
           option === "usage" ? formatUsage(ledger, Date.now(), budget) :
           profiles.has(option) || ["status", "pin"].includes(option)

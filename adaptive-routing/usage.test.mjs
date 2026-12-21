@@ -99,6 +99,24 @@ test("Pacific daily reset lands on real midnight across DST transitions", () => 
   }
 });
 
+test("Google soft usage avoids premium variants for non-critical work", () => {
+  const current = Date.parse("2026-12-20T12:00:00-08:00");
+  const budget = normalizeBudget({ googleFree: { enabled: true, attestationUntil: current + 86400000 } });
+  const ledger = emptyLedger();
+  for (let i = 0; i < 4; i++) {
+    recordStep(ledger, { at: current - 10 + i, model: models.googleHelium, tokens: { input: 100, output: 10 } });
+  }
+  const ordinary = selectRoute([models.googleHelium, models.google36], {
+    ledger, budget, now: current, promptTokens: 20000, isEligible: () => true, isPremium,
+  });
+  assert.equal(ordinary.selected, models.google36);
+  assert.ok(ordinary.skipped.some((item) => item.reason === "soft-threshold-premium"));
+  const critical = selectRoute([models.googleHelium, models.google36], {
+    ledger, budget, now: current, promptTokens: 20000, isEligible: () => true, isPremium, critical: true,
+  });
+  assert.equal(critical.selected, models.googleHelium);
+});
+
 test("authoritative meters override local estimates and support rate-limited windows", () => {
   const budget = normalizeBudget();
   const ledger = emptyLedger();

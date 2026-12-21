@@ -90,7 +90,7 @@ for (const file of untracked) {
 }
 
 for (const change of changedLines) {
-  if (isIgnored(change.file) || !change.file.startsWith('adaptive-routing/') || !change.file.endsWith('.mjs')) continue;
+  if (isIgnored(change.file) || !change.file.startsWith('adaptive-routing/') || !/\.m?js$/.test(change.file)) continue;
   if (/\.test\.mjs$/.test(change.file)) continue;
   const trimmed = change.text.trim();
   if (!trimmed) continue;

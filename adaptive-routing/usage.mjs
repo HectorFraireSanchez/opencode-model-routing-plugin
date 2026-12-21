@@ -635,7 +635,7 @@ export function selectRoute(chain, {
     const outcomes = ledger.outcomes?.[base];
     const outcomePenalty = outcomes && outcomes.tasks >= budget.score.minSamples
       ? (outcomes.failed / Math.max(1, outcomes.tasks)) * budget.score.reworkWeight : 0;
-    const premiumPenalty = premium && state.soft ? 1000 : 0;
+    const premiumPenalty = premium && state.soft && !critical ? 1000 : 0;
     const score = position * budget.score.rankWeight + costPoints + switchingPoints + outcomePenalty + premiumPenalty;
     if (!best || score < best.score - 1e-9) {
       best = { ref, base, pool, score, premium, rank: position, costPoints, switchingPoints, poolState: state };
@@ -851,9 +851,12 @@ export function formatUsage(ledger, now, budget) {
     return `${model} ${stats.passed}/${stats.tasks} tasks${perSuccess}`;
   });
   const google = poolState(ledger, "google-free", now, budget, {});
+  const instant = (value) => Number.isFinite(value) ? new Date(value).toISOString() : "none";
   const googleDetails = Object.entries(budget.googleFree.requestLimits).map(([model, limit]) => {
     const state = poolState(ledger, "google-free", now, budget, { ref: model });
-    return `${model} ${state.count}/${limit} (${state.reason})`;
+    const cooldown = cooldownInfo(ledger, "google", now) ?? cooldownInfo(ledger, model, now);
+    const cooldownText = cooldown ? `; cooldown until ${instant(cooldown.until)}` : "";
+    return `${model} ${state.count}/${limit} (${state.reason}; ${state.remaining} left; resets ${instant(state.windows?.daily?.resetsAt)}; attestation ${instant(state.attestationUntil)}${cooldownText})`;
   }).join(", ");
   return [
     `Go: ${fmt(go)}${go.taskPercent ? `; task ${round(go.taskPercent)}%` : ""}${ledger.paidOverage?.go ? "; balance overage observed" : ""}`,
