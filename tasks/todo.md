@@ -60,7 +60,7 @@ Source spec: SPEC.md
   - Acceptance: backup, copy, checksum/version parity.
   - Verify: compare repo/global files and plugin version.
   - Files: global adaptive-routing directory
-- [ ] Task 9: Run one bounded live smoke test
+- [x] Task 9: Run one bounded live smoke test
   - Acceptance: reload status shows Google state; minimal prompt uses an approved Google model; no paid endpoint.
   - Verify: routing log and model request guard behavior.
 
