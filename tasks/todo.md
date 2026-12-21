@@ -24,7 +24,7 @@ Source spec: SPEC.md
   - Acceptance: `google-free` pool, Pacific daily caps, task shares, cooldowns, soft/hard decisions, usage reporting.
   - Verify: `node --test usage.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/usage.mjs`, `adaptive-routing/usage.test.mjs`
-- [ ] Task 4: Insert Google candidates into task and escalation chains
+- [x] Task 4: Insert Google candidates into task and escalation chains
   - Acceptance: Google disabled preserves current order; enabled follows approved roles; review families and caps work.
   - Verify: `node --test policy.test.mjs usage.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/policy.mjs`, `adaptive-routing/policy.test.mjs`, `adaptive-routing/usage.test.mjs`

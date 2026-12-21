@@ -153,6 +153,21 @@ test("Google Free lane exposes only the six approved models and exact Interactio
   assert.ok(!isPremium("google/gemini-3.8-flash#medium"));
 });
 
+test("Google routing is disabled by default and changes task roles when verified", () => {
+  assert.equal(candidates("engineering")[0], models.qwen);
+  assert.equal(candidates("critical")[0], models.glmPro);
+
+  const enabled = { googleFree: { enabled: true } };
+  assert.equal(candidates("engineering", enabled)[0], models.google38);
+  assert.equal(candidates("complex", enabled)[0], models.googleHelium);
+  assert.equal(candidates("critical", enabled)[0], models.googleHydrogen);
+  assert.equal(candidates("routine", enabled)[0], models.deepLow);
+  assert.equal(candidates("routine", enabled)[3], models.google35Lite);
+  assert.ok(!candidates("engineering", { googleFree: { enabled: false } }).includes(models.google38));
+  assert.ok(candidates("review", { ...enabled, implementer: [models.google38] })
+    .every((ref) => !ref.startsWith("google/")));
+});
+
 test("substantive availability fallback crosses free, Go and ChatGPT lanes", () => {
   const refs = candidates("engineering");
   assert.ok(refs.indexOf(models.goDeepHigh) < refs.indexOf(models.deepHigh));

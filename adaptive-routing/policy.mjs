@@ -178,16 +178,33 @@ const freeRoutes = {
   multimodal: visualFree,
 };
 
+const googleRoutes = {
+  routine: [m.google35Lite, m.google31Lite],
+  focused: [m.google35Lite, m.google31Lite],
+  engineering: [m.google38, m.google36],
+  explore: [m.google35Lite, m.google31Lite],
+  subagent: [m.google35Lite],
+  plan: [m.google38],
+  debug: [m.google38, m.google36],
+  verify: [m.google36, m.google35Lite, m.google31Lite],
+  complex: [m.googleHelium],
+  critical: [m.googleHydrogen],
+  review: [m.googleHydrogen, m.googleHelium, m.google38, m.google36, m.google35Lite, m.google31Lite],
+  visual: [m.google35Lite, m.google31Lite, m.google38, m.google36, m.googleHydrogen, m.googleHelium],
+  multimodal: [m.google35Lite, m.google31Lite, m.google38, m.google36, m.googleHydrogen, m.googleHelium],
+};
+
 const goFirst = new Set(["engineering", "subagent", "plan", "debug", "complex", "critical"]);
 
-export function candidates(task, { freeOnly = false, implementer = [] } = {}) {
+export function candidates(task, { freeOnly = false, implementer = [], googleFree } = {}) {
   const free = freeRoutes[task] ?? [];
+  const google = googleFree?.enabled ? googleRoutes[task] ?? [] : [];
   const direct = task === "critical" ? [m.solHigh, m.astraHigh] :
     ["complex", "review", "debug", "visual", "multimodal"].includes(task) ? [m.solMedium] : [m.luna];
   // A promotion does not make a model a suitable starting point for high-stakes work.
   const goModels = goRoutes[task] ?? [];
-  const chain = freeOnly ? free : task === "critical" ? [...goModels, ...direct, ...free] :
-    goFirst.has(task) ? [...goModels, ...free, ...direct] : [...free, ...goModels, ...direct];
+  const chain = freeOnly ? [...free, ...google] : task === "critical" ? [...google, ...goModels, ...direct, ...free] :
+    goFirst.has(task) ? [...google, ...goModels, ...free, ...direct] : [...free, ...google, ...goModels, ...direct];
   const families = new Set(implementer.map(family));
   return task === "review" ? chain.filter((ref) => !families.has(family(ref))) : chain;
 }
