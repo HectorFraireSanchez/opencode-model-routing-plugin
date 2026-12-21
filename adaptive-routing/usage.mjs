@@ -434,27 +434,30 @@ function googlePoolState(ledger, now, budget, { ref, sessionID, taskStartedAt, c
     const taskPercent = limit > 0 ? (taskCount / limit) * 100 : 0;
     return { model, limit, count, remaining: Math.max(0, limit - count), taskCount, percent: percentValue, taskPercent };
   });
+  if (details.length === 0) {
+    return { pool: "google-free", blocked: true, soft: false, reason: "google-model-disabled", percent: 100,
+      taskPercent: 0, count: 0, limit: 0, remaining: 0 };
+  }
   const selected = details.find((entry) => entry.model === baseRef(ref));
-  const countValue = selected ?? details.reduce((worst, entry) => entry.percent > worst.percent ? entry : worst, details[0]);
-  const limit = countValue.limit;
-  const percentValue = countValue.percent;
-  const taskPercent = countValue.taskPercent;
-  const blocked = limit <= 0 || percentValue >= gate.hardPercent ||
-    taskPercent >= (critical ? Math.max(gate.taskSharePercent, 75) : gate.taskSharePercent);
+  const countValue = selected ?? details.reduce((worst, entry) => entry.percent > worst.percent ? entry : worst);
+  const taskLimit = critical ? Math.max(gate.taskSharePercent, 75) : gate.taskSharePercent;
+  const atWindow = countValue.limit <= 0 || countValue.percent >= gate.hardPercent;
+  const atTaskCap = countValue.taskPercent >= taskLimit;
+  const reason = countValue.limit <= 0 ? "google-model-disabled" : atWindow ? "window-limited" :
+    atTaskCap ? "task-share-cap" : countValue.percent >= gate.softPercent ? "soft-threshold" : "ok";
   return {
     pool: "google-free",
-    blocked,
-    soft: percentValue >= gate.softPercent,
-    reason: limit <= 0 ? "google-model-disabled" : percentValue >= gate.hardPercent ? "window-limited" :
-      taskPercent >= (critical ? Math.max(gate.taskSharePercent, 75) : gate.taskSharePercent) ? "task-share-cap" :
-        percentValue >= gate.softPercent ? "soft-threshold" : "ok",
-    percent: percentValue,
-    taskPercent,
+    blocked: reason !== "ok" && reason !== "soft-threshold",
+    soft: countValue.percent >= gate.softPercent,
+    reason,
+    percent: countValue.percent,
+    taskPercent: countValue.taskPercent,
     count: countValue.count,
-    limit,
+    limit: countValue.limit,
     remaining: countValue.remaining,
     attestationUntil: gate.attestationUntil,
-    windows: { daily: { percent: percentValue, count: countValue.count, limit, resetsAt: day.end, source: "estimated-requests" } },
+    windows: { daily: { percent: countValue.percent, count: countValue.count, limit: countValue.limit,
+      resetsAt: day.end, source: "estimated-requests" } },
   };
 }
 

@@ -75,6 +75,11 @@ test("Google Free pool tracks configured caps, Pacific daily resets, task share,
     attestationUntil: now - 1 } }), { sessionID: "s1", taskStartedAt: now, ref: models.google38 });
   assert.equal(expired.blocked, true);
   assert.equal(expired.reason, "attestation-expired");
+  const noModelsBudget = normalizeBudget({ googleFree: { enabled: true, attestationUntil: now + 3600000 } });
+  noModelsBudget.googleFree.requestLimits = {};
+  const noModels = poolState(ledger, "google-free", now, noModelsBudget, { ref: models.google38 });
+  assert.equal(noModels.reason, "google-model-disabled");
+  assert.equal(noModels.blocked, true);
 });
 
 test("authoritative meters override local estimates and support rate-limited windows", () => {
