@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classify, candidates, contextFits, escalationChain, isContinuation, models, permitted,
-  permittedEndpoint, retryAfter, verifiedChatGPTMethod } from "./policy.mjs";
+import { base, classify, candidates, contextFits, escalationChain, family, isContinuation, isPremium, models,
+  permitted, permittedEndpoint, retryAfter, verifiedChatGPTMethod } from "./policy.mjs";
 
 test("cheapest-capable policy distinguishes SDLC work and keeps free mode outside Go", () => {
   assert.equal(classify({ text: "Use @debugging-and-error-recovery to diagnose this regression" }), "debug");
@@ -101,8 +101,38 @@ test("legacy ChatGPT OAuth and approved free transports keep separate endpoints"
   assert.ok(!permittedEndpoint("openai", "https://chatgpt.com/backend-api/other", "POST", legacy));
   assert.ok(permittedEndpoint("opencode", "https://opencode.ai/inference/openai/v1/chat/completions", "POST"));
   assert.ok(permittedEndpoint("opencode", "https://opencode.ai/inference/openai/v1/responses", "POST"));
-  assert.ok(!permittedEndpoint("google", "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse", "POST"));
+  assert.ok(permittedEndpoint("google", "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse", "POST"));
+  assert.ok(!permittedEndpoint("google", "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent", "POST"));
   assert.ok(!permittedEndpoint("opencode", "https://opencode.ai/inference/go/openai/v1/responses", "POST"));
+});
+
+test("Google Free lane exposes only the six approved models and exact Interactions endpoints", () => {
+  const googleRefs = Object.values(models).filter((ref) => ref.startsWith("google/"));
+  assert.deepEqual([...new Set(googleRefs.map(base))].sort(), [
+    "google/gemini-3.1-flash-lite",
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-3.6-flash",
+    "google/gemini-3.8-flash",
+    "google/gemini-4-hydrogen",
+    "google/gemini-helium",
+  ]);
+  assert.ok(!googleRefs.some((ref) => /carbon|neon|3\.1-pro|deep-research|-latest|gemma/i.test(ref)));
+
+  const google = "https://generativelanguage.googleapis.com";
+  assert.ok(permittedEndpoint("google", `${google}/v1beta/interactions`, "POST"));
+  assert.ok(permittedEndpoint("google", `${google}/v1beta/interactions?alt=sse`, "POST"));
+  for (const address of [
+    `${google}/v1beta/interactions?key=secret`, `${google}/v1beta/models/gemini-helium:generateContent`,
+    `${google}/v1beta/interactions#fragment`, "wss://generativelanguage.googleapis.com/v1beta/interactions",
+    `${google}:444/v1beta/interactions`, "https://generativelanguage.googleapis.com.example/v1beta/interactions",
+    "https://user@generativelanguage.googleapis.com/v1beta/interactions",
+  ]) assert.ok(!permittedEndpoint("google", address, "POST"), address);
+  assert.ok(!permittedEndpoint("google", `${google}/v1beta/interactions`, "GET"));
+  assert.equal(family("google/gemini-3.8-flash#medium"), "google");
+  assert.equal(family("google/gemini-helium#high"), "google");
+  assert.ok(isPremium("google/gemini-helium#high"));
+  assert.ok(isPremium("google/gemini-4-hydrogen#high"));
+  assert.ok(!isPremium("google/gemini-3.8-flash#medium"));
 });
 
 test("substantive availability fallback crosses free, Go and ChatGPT lanes", () => {

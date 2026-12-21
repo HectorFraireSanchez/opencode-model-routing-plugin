@@ -1,6 +1,7 @@
 const zen = "opencode/";
 const go = "opencode-go/";
 const gpt = "openai/";
+const google = "google/";
 
 export const models = Object.freeze({
   deepLow: `${zen}deepseek-v4.1-flash-free#low`,
@@ -32,6 +33,12 @@ export const models = Object.freeze({
   solMedium: `${gpt}gpt-6.2-sol#medium`,
   solHigh: `${gpt}gpt-6.2-sol#high`,
   astraHigh: `${gpt}gpt-6.3-astra#high`,
+  googleHelium: `${google}gemini-helium#high`,
+  googleHydrogen: `${google}gemini-4-hydrogen#high`,
+  google38: `${google}gemini-3.8-flash#medium`,
+  google36: `${google}gemini-3.6-flash#medium`,
+  google35Lite: `${google}gemini-3.5-flash-lite#low`,
+  google31Lite: `${google}gemini-3.1-flash-lite#low`,
 });
 
 export const base = (ref = "") => ref.split("#")[0];
@@ -79,6 +86,11 @@ export function permittedEndpoint(providerID, address, method, chatGPTMethod) {
     }
     return false;
   }
+  if (providerID === "google") {
+    const endpoint = `${url.pathname}${url.search}`;
+    return method === "POST" && url.origin === "https://generativelanguage.googleapis.com" &&
+      ["/v1beta/interactions", "/v1beta/interactions?alt=sse"].includes(endpoint);
+  }
   if (!["opencode", "opencode-go"].includes(providerID)) return false;
   const path = providerID === "opencode-go" ? "/inference/go" : "/inference";
   const openai = `${path}/openai/v1`;
@@ -122,6 +134,7 @@ export function isContinuation(text) {
 export function family(ref) {
   const { providerID, id } = modelRef(base(ref));
   if (providerID === "openai" || id.startsWith("gpt-")) return "openai";
+  if (providerID === "google" || id.startsWith("gemini-")) return "google";
   // Match free and paid copies, including across providers.
   return id.split(/[-\d]/)[0];
 }
@@ -196,7 +209,7 @@ export function retryAfter(value, now = Date.now()) {
 // High-capability models are useful for difficult reasoning and risk decisions,
 // but should not silently own an entire long task.
 const premiumModels = new Set([
-  m.deepPro, m.glmPro, m.qwenMax, m.kimi, m.argon, m.solMedium, m.solHigh, m.astraHigh,
+  m.deepPro, m.glmPro, m.qwenMax, m.kimi, m.argon, m.solMedium, m.solHigh, m.astraHigh, m.googleHelium, m.googleHydrogen,
 ].map(base));
 
 export function isPremium(ref = "") {

@@ -4,7 +4,7 @@ Source spec: SPEC.md
 
 ## Phase 1: Eligibility foundation
 
-- [ ] Task 1: Add explicit Google Free route and endpoint policy
+- [x] Task 1: Add explicit Google Free route and endpoint policy
   - Acceptance: six approved models only; exact Google interactions endpoint guard; family/premium classification correct.
   - Verify: `node --test policy.test.mjs usage.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/policy.mjs`, `adaptive-routing/policy.test.mjs`

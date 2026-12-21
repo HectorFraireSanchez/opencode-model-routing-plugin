@@ -103,8 +103,12 @@ for (const change of added) {
 }
 
 for (const file of deleted) if (isTest(file)) flag('test-deleted', `${file} (file deleted)`);
+const addedAssertions = new Set(added
+  .filter((change) => isTest(change.file) && /\b(expect|assert|should)\b/.test(change.text))
+  .map((change) => `${change.file}:${change.line}`));
 for (const change of removed) {
-  if (isTest(change.file) && !deleted.includes(change.file) && /\b(expect|assert|should)\b/.test(change.text)) {
+  if (isTest(change.file) && !deleted.includes(change.file) && /\b(expect|assert|should)\b/.test(change.text) &&
+      !addedAssertions.has(`${change.file}:${change.line}`)) {
     flag('assertion-removed', atBase(change));
   }
 }
