@@ -50,11 +50,16 @@ export function modelRef(ref) {
 }
 
 const allowlist = new Set(Object.values(models).map(base));
+export const googleFreeBases = new Set(Object.values(models).filter((ref) => ref.startsWith(google)).map(base));
 
-export function permitted(model, { openaiOAuth, freeOnly }) {
+export function permitted(model, { openaiOAuth, freeOnly, googleFree }, now = Date.now()) {
   const ref = base(modelKey(model));
   if (!allowlist.has(ref) || model.modelID !== model.id || !model.enabled ||
       model.type !== "chat" || model.status === "deprecated" || !model.capabilities?.tools) return false;
+  if (ref.startsWith(google)) return !!(googleFree?.enabled && googleFree?.expectedCredential &&
+    googleFree?.activeCredential === googleFree.expectedCredential &&
+    googleFree?.attestationUntil && new Date(googleFree.attestationUntil).getTime() > now &&
+    googleFreeBases.has(ref));
   if (ref.startsWith(gpt)) return !freeOnly && openaiOAuth && model.cost.length === 0;
   if (ref.startsWith(go)) return !freeOnly;
   return model.cost.length > 0 && model.cost.every(({ input, output, cache }) =>

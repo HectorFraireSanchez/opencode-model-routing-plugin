@@ -106,6 +106,24 @@ test("legacy ChatGPT OAuth and approved free transports keep separate endpoints"
   assert.ok(!permittedEndpoint("opencode", "https://opencode.ai/inference/go/openai/v1/responses", "POST"));
 });
 
+test("Google Free eligibility requires a future billing attestation and the configured connection", () => {
+  const googleModel = {
+    providerID: "google", id: "gemini-3.8-flash", modelID: "gemini-3.8-flash", enabled: true, type: "chat",
+    cost: [{ input: 1.5, output: 7.5, cache: { read: 0.15, write: 0 } }], capabilities: { tools: true },
+  };
+  const future = Date.now() + 3600000;
+  const settings = { googleFree: { enabled: true, attestationUntil: future, expectedCredential: "google-cred", activeCredential: "google-cred" } };
+  assert.ok(permitted(googleModel, settings));
+  assert.ok(permitted(googleModel, { ...settings, freeOnly: true }));
+  assert.ok(!permitted(googleModel, { ...settings, googleFree: { ...settings.googleFree, enabled: false } }));
+  assert.ok(!permitted(googleModel, { ...settings, googleFree: { ...settings.googleFree, attestationUntil: Date.now() - 1 } }));
+  assert.ok(!permitted(googleModel, { ...settings, googleFree: { ...settings.googleFree, activeCredential: "other" } }));
+  assert.ok(!permitted({ ...googleModel, id: "gemini-4-carbon", modelID: "gemini-4-carbon" }, settings));
+  assert.ok(!permitted({ ...googleModel, enabled: false }, settings));
+  assert.ok(!permitted({ providerID: "opencode-go", id: "qwen3.8-flash", modelID: "qwen3.8-flash", enabled: true,
+    type: "chat", cost: [{ input: 0.07, output: 0.28 }], capabilities: { tools: true } }, { ...settings, freeOnly: true }));
+});
+
 test("Google Free lane exposes only the six approved models and exact Interactions endpoints", () => {
   const googleRefs = Object.values(models).filter((ref) => ref.startsWith("google/"));
   assert.deepEqual([...new Set(googleRefs.map(base))].sort(), [

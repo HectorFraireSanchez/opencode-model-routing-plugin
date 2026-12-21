@@ -8,7 +8,7 @@ Source spec: SPEC.md
   - Acceptance: six approved models only; exact Google interactions endpoint guard; family/premium classification correct.
   - Verify: `node --test policy.test.mjs usage.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/policy.mjs`, `adaptive-routing/policy.test.mjs`
-- [ ] Task 2: Make billing attestation and profile eligibility part of model selection
+- [x] Task 2: Make billing attestation and profile eligibility part of model selection
   - Acceptance: disabled/expired/unconfigured gates Google; free profile admits Google but rejects Go/ChatGPT; existing defaults unchanged.
   - Verify: `node --test policy.test.mjs`; `npm run check:full`
   - Files: `adaptive-routing/policy.mjs`, `adaptive-routing/policy.test.mjs`, `adaptive-routing/checkpoint.test.mjs`
