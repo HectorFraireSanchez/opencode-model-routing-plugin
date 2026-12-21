@@ -7,6 +7,19 @@
       "options": {
         "stateDirectory": "C:\\Users\\YOUR_NAME\\.local\\state\\opencode",
         "chatGPTCredential": "cred_REPLACE_WITH_OPENAI_OAUTH_CONNECTION_ID",
+        "googleFree": {
+          "enabled": true,
+          "connection": "cred_REPLACE_WITH_GEMINI_CONNECTION_ID",
+          "billingDisabledVerifiedUntil": "2027-01-20T00:00:00Z",
+          "requestLimits": {
+            "google/gemini-helium": 5,
+            "google/gemini-4-hydrogen": 10,
+            "google/gemini-3.8-flash": 15,
+            "google/gemini-3.6-flash": 15,
+            "google/gemini-3.5-flash-lite": 100,
+            "google/gemini-3.1-flash-lite": 100
+          }
+        },
         "budget": {
           "go": {
             "monthlyUsd": 10,

@@ -17,7 +17,10 @@ the permissions of your user account. It:
   session routing and dispatch;
 - checks exact HTTPS and supported WebSocket endpoint paths. Direct OpenAI
   requests require the pinned ChatGPT OAuth connection and bearer token.
-  OpenCode and OpenCode Go use OpenCode's native connection and transport;
+  OpenCode and OpenCode Go use OpenCode's native connection and transport.
+  Direct Google requests require the configured active Gemini API-key connection,
+  a future billing-disabled attestation, an explicit model allowlist, and the
+  exact Interactions endpoint;
 - does not gate routing by project privacy or scan session content. A model
   switch can disclose the working transcript to another eligible provider;
 - keeps prompts, file contents, credential values, and free-form checkpoint

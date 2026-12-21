@@ -52,7 +52,7 @@ Source spec: SPEC.md
 
 ## Phase 4: Documentation, global install, and live verification
 
-- [ ] Task 7: Update README, example config, workflow instructions, security notes, and version
+- [x] Task 7: Update README, example config, workflow instructions, security notes, and version
   - Acceptance: all behavior and safety caveats documented; version 2.2.0.
   - Verify: `npm run check:full`
   - Files: `README.md`, `SECURITY.md`, `examples/opencode.json`, `examples/AGENTS.md`, `adaptive-routing/package.json`
