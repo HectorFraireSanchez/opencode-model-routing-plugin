@@ -290,34 +290,39 @@ export function catalogRate(model) {
 }
 
 const pacificParts = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
-});
-const pacificOffsetParts = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Los_Angeles", timeZoneName: "shortOffset",
+  timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 
-function pacificOffsetSeconds(ms) {
-  const label = pacificOffsetParts.formatToParts(new Date(ms)).find((part) => part.type === "timeZoneName")?.value ?? "";
-  if (label === "UTC") return 0;
-  const match = /^GMT([+-])(\d{1,2})(?::(\d{2}))?$/.exec(label);
-  if (!match) return 0;
-  const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0);
-  return match[1] === "+" ? minutes * 60 : -minutes * 60;
+function pacificMidnight(year, month, day) {
+  const target = Date.UTC(year, month, day);
+  let candidate = target + 8 * HOUR;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const parts = pacificParts.formatToParts(new Date(candidate));
+    const value = (type) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+    const localAsUtc = Date.UTC(value("year"), value("month") - 1, value("day"),
+      value("hour"), value("minute"), value("second"));
+    const delta = target - localAsUtc;
+    if (delta === 0) break;
+    candidate += delta;
+  }
+  return candidate;
+}
+
+function pacificPartsFor(now) {
+  const parts = pacificParts.formatToParts(new Date(now));
+  return {
+    year: Number(parts.find((part) => part.type === "year")?.value ?? 0),
+    month: Number(parts.find((part) => part.type === "month")?.value ?? 1) - 1,
+    day: Number(parts.find((part) => part.type === "day")?.value ?? 1),
+  };
 }
 
 function pacificDayBounds(now) {
-  const parts = pacificParts.formatToParts(new Date(now));
-  const value = (type) => Number(parts.find((part) => part.type === type)?.value ?? 0);
-  const year = value("year");
-  const month = value("month") - 1;
-  const day = value("day");
-  let start = Date.UTC(year, month, day);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const next = Date.UTC(year, month, day) - pacificOffsetSeconds(start) * 1000;
-    if (next === start) break;
-    start = next;
-  }
-  return { start, end: start + DAY };
+  const { year, month, day } = pacificPartsFor(now);
+  const start = pacificMidnight(year, month, day);
+  const next = pacificPartsFor(start + 36 * HOUR);
+  return { start, end: pacificMidnight(next.year, next.month, next.day) };
 }
 
 function mondayUtc(now) {

@@ -82,6 +82,23 @@ test("Google Free pool tracks configured caps, Pacific daily resets, task share,
   assert.equal(noModels.blocked, true);
 });
 
+test("Pacific daily reset lands on real midnight across DST transitions", () => {
+  const budget = normalizeBudget({ googleFree: { enabled: true, attestationUntil: Date.parse("2027-01-01T00:00:00Z") } });
+  const cases = [
+    ["2026-03-08T12:00:00-07:00", "2026-03-09T00:00:00-07:00"],
+    ["2026-11-01T12:00:00-08:00", "2026-11-02T00:00:00-08:00"],
+    ["2026-12-20T12:00:00-08:00", "2026-12-21T00:00:00-08:00"],
+  ];
+  for (const [at, expectedReset] of cases) {
+    const now = Date.parse(at);
+    const ledger = emptyLedger();
+    recordStep(ledger, { at: now - 1000, sessionID: "s", model: models.google38, tokens: { input: 10, output: 1 } });
+    const state = poolState(ledger, "google-free", now, budget, { sessionID: "s", taskStartedAt: now - 1000,
+      ref: models.google38 });
+    assert.equal(state.windows.daily.resetsAt, Date.parse(expectedReset), at);
+  }
+});
+
 test("authoritative meters override local estimates and support rate-limited windows", () => {
   const budget = normalizeBudget();
   const ledger = emptyLedger();
